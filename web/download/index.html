@@ -14,13 +14,12 @@
 (function () {
   var root = document.documentElement;
   root.classList.add('js');
-  try {
-    var saved = localStorage.getItem('quemusic.download.theme');
-    if (saved !== 'light' && saved !== 'dark') {
-      saved = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
-    root.dataset.theme = saved;
-  } catch (e) {}
+  var saved = null;
+  try { saved = localStorage.getItem('quemusic.download.theme'); } catch (error) { saved = null; }
+  var valid = saved === 'light' || saved === 'dark';
+  var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = valid ? saved : (prefersDark ? 'dark' : 'light');
+  root.dataset.themeSource = valid ? 'user' : 'system';
 })();
 </script>
 </head>
@@ -91,7 +90,7 @@
 
 <main id="main">
 
-  <section class="hero" id="download">
+  <section class="hero">
     <div class="hero__glow" aria-hidden="true">
       <span class="hero__orb hero__orb--a"></span>
       <span class="hero__orb hero__orb--b"></span>
@@ -101,9 +100,9 @@
       <div class="hero__copy">
         <p class="status">
           <span class="status__dot" aria-hidden="true"></span>
-          最新版本 <strong>v0.9.2</strong>
+          最新发布 <strong>v0.9.0-Beta</strong>
           <span class="status__sep" aria-hidden="true">/</span>
-          <time datetime="2026-12-09">2026-12-09</time>
+          <time datetime="2026-12-10">2026-12-10</time>
         </p>
 
         <h1 class="hero__title">下载 QueMusic</h1>
@@ -130,7 +129,7 @@
       <div class="hero__art" id="heroArt">
         <button class="turntable" id="turntable" type="button" aria-label="点击唱片可暂停或继续声浪动画" aria-pressed="false">
           <canvas id="vinylCanvas" role="img" aria-label="一张缓缓旋转的黑色唱片，外圈是随节拍起伏的彩色声浪频谱"></canvas>
-          <span class="turntable__tonearm" id="tonearm" aria-hidden="true">
+          <span class="turntable__tonearm" aria-hidden="true">
             <svg viewBox="0 0 160 230" fill="none">
               <circle cx="118" cy="34" r="26" fill="currentColor" fill-opacity=".08"/>
               <circle cx="118" cy="34" r="17" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-opacity=".35" stroke-width="2"/>
@@ -219,16 +218,16 @@
     <div class="wrap wrap--narrow">
       <header class="section__head section__head--left" data-reveal>
         <h2>更新日志</h2>
-        <p>最近几个版本改了什么。点开任意一条查看明细，完整历史见仓库的 CHANGELOG.md。</p>
+        <p>更新记录取自仓库 CHANGELOG.md；v0.9.1 与 v0.9.2 尚未打包发布，下载请以 GitHub Releases 为准。点开任意一条查看明细。</p>
       </header>
 
-      <div class="changelog" id="changelogList">
+      <div class="changelog">
 
         <article class="release is-open" data-reveal>
           <h3 class="release__heading">
             <button class="release__head" type="button" aria-expanded="true" aria-controls="rel-092" id="rel-092-btn">
               <span class="release__ver">v0.9.2</span>
-              <span class="release__tag">最新</span>
+              <span class="release__tag">仓库最新</span>
               <time class="release__date" datetime="2026-12-09">2026-12-09</time>
               <span class="release__chevron" aria-hidden="true"><svg><use href="#i-chevron"/></svg></span>
             </button>
@@ -269,7 +268,8 @@
           <h3 class="release__heading">
             <button class="release__head" type="button" aria-expanded="false" aria-controls="rel-090" id="rel-090-btn">
               <span class="release__ver">v0.9.0</span>
-              <span class="release__date" datetime="2026-12-04">2026-12-04</span>
+              <span class="release__tag">已发布</span>
+              <time class="release__date" datetime="2026-12-04">2026-12-04</time>
               <span class="release__chevron" aria-hidden="true"><svg><use href="#i-chevron"/></svg></span>
             </button>
           </h3>
@@ -289,7 +289,7 @@
           <h3 class="release__heading">
             <button class="release__head" type="button" aria-expanded="false" aria-controls="rel-081" id="rel-081-btn">
               <span class="release__ver">v0.8.1</span>
-              <span class="release__date" datetime="2026-11-26">2026-11-26</span>
+              <time class="release__date" datetime="2026-11-26">2026-11-26</time>
               <span class="release__chevron" aria-hidden="true"><svg><use href="#i-chevron"/></svg></span>
             </button>
           </h3>

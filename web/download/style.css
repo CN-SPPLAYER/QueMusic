@@ -14,7 +14,6 @@
   --soft: #edf0f5;
   --surface: #ffffff;
   --surface-2: #eef0f4;
-  --surface-3: #e5e8ed;
   --glass: rgba(255, 255, 255, 0.84);
   --nav-bg: rgba(245, 246, 248, 0.82);
 
@@ -47,7 +46,6 @@
 
   --r-lg: 24px;
   --r-md: 16px;
-  --r-sm: 12px;
   --r-pill: 999px;
 
   --ease-spring: cubic-bezier(0.2, 0.85, 0.25, 1);
@@ -63,7 +61,6 @@
   --soft: #12141a;
   --surface: #17181d;
   --surface-2: #1e2026;
-  --surface-3: #262931;
   --glass: rgba(23, 24, 29, 0.84);
   --nav-bg: rgba(15, 16, 20, 0.82);
 
@@ -1334,8 +1331,9 @@ code {
   cursor: pointer;
   opacity: 0;
   transform: translateY(10px);
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.25s ease, transform 0.25s var(--ease-out), color 0.2s ease, border-color 0.2s ease;
+  transition: opacity 0.25s ease, transform 0.25s var(--ease-out), color 0.2s ease, border-color 0.2s ease, visibility 0.25s;
 }
 
 .to-top svg {
@@ -1346,6 +1344,7 @@ code {
 .to-top.is-visible {
   opacity: 1;
   transform: none;
+  visibility: visible;
   pointer-events: auto;
 }
 
@@ -1570,13 +1569,14 @@ html:not(.js) [data-reveal] {
     box-shadow: var(--shadow-2);
     transform: translateX(102%);
     visibility: hidden;
-    transition: transform 0.32s var(--ease-out), visibility 0.32s;
+    transition: transform 0.32s var(--ease-out), visibility 0s linear 0.32s;
     overflow-y: auto;
   }
 
   .drawer.is-open {
     transform: none;
     visibility: visible;
+    transition: transform 0.32s var(--ease-out), visibility 0s;
   }
 
   .drawer a {
@@ -1705,5 +1705,19 @@ html:not(.js) [data-reveal] {
   .channel:hover,
   .channel.is-tilting {
     transform: none !important;
+  }
+}
+
+@media print {
+  [data-reveal] {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .nav,
+  .to-top,
+  .toast,
+  .hero__glow {
+    display: none !important;
   }
 }
