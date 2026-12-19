@@ -109,9 +109,14 @@ jobs:
 
       - name: Runtime self-check
         shell: pwsh
+        env:
+          QT_FORCE_STDERR_LOGGING: '1'
         run: |
-          & .\build\bin\QueMusic.exe --self-check
-          if ($LASTEXITCODE -ne 0) { throw "QueMusic --self-check failed ($LASTEXITCODE)" }
+          $out = Join-Path $env:RUNNER_TEMP 'selfcheck-out.txt'
+          $err = Join-Path $env:RUNNER_TEMP 'selfcheck-err.txt'
+          $p = Start-Process -FilePath '.\build\bin\QueMusic.exe' -ArgumentList '--self-check' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          if (Test-Path $err) { Get-Content $err | Write-Host }
+          if ($p.ExitCode -ne 0) { throw "QueMusic --self-check failed ($($p.ExitCode))" }
 
       - name: Read version
         shell: pwsh
