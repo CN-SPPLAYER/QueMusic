@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(QueMusic VERSION 0.9.2 LANGUAGES CXX)
+project(QueMusic VERSION 0.9.2 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -34,6 +34,26 @@ endif()
 
 # 第三方依赖（QWindowKit、TagLib、zlib）与部署辅助函数
 add_subdirectory(cmake)
+
+add_library(quemusic_quickjs STATIC
+    ThirdParty/quickjs/quickjs.c
+    ThirdParty/quickjs/libregexp.c
+    ThirdParty/quickjs/libunicode.c
+    ThirdParty/quickjs/dtoa.c
+)
+target_include_directories(quemusic_quickjs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/quickjs)
+target_compile_definitions(quemusic_quickjs PRIVATE
+    QUICKJS_NG_BUILD
+    _CRT_SECURE_NO_WARNINGS
+    _CRT_NONSTDC_NO_DEPRECATE
+    WIN32_LEAN_AND_MEAN
+    _WIN32_WINNT=0x0601
+    _GNU_SOURCE
+)
+if(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(quemusic_quickjs PUBLIC m ${CMAKE_DL_LIBS} Threads::Threads)
+endif()
 
 # 歌词 PV 的 C++ 计算内核（独立 QML 模块 LyricPvCore，可被其它 PV 效果复用）
 add_subdirectory(cpp/lyricpvcore)
@@ -405,6 +425,10 @@ qt6_add_qml_module(${PROJECT_NAME} # 默认导入项目的
         api/SelfCheck.h
         api/sources/ScriptSourceHost.cpp
         api/sources/ScriptSourceHost.h
+        api/sources/LxSourceEngine.cpp
+        api/sources/LxSourceEngine.h
+        api/sources/LxSourceRepo.cpp
+        api/sources/LxSourceRepo.h
         api/platform/NeteaseCloudApi.cpp
         api/platform/NeteaseCloudApi.h
         api/platform/KugouApi.cpp
@@ -467,6 +491,7 @@ target_link_libraries(${PROJECT_NAME}
         quemusic::taglib
         quemusic::zlib
         quemusic::ffmpeg
+        quemusic_quickjs
         cryptopp::cryptopp
         LyricPvCore
         LyricPvCoreplugin

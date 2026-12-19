@@ -102,6 +102,7 @@ inline constexpr QLatin1StringView ApiReloadSources("api.reloadSources");
 inline constexpr QLatin1StringView ApiSetSourcePluginEnabled("api.setSourcePluginEnabled");
 inline constexpr QLatin1StringView ApiImportSourcePlugin("api.importSourcePlugin");
 inline constexpr QLatin1StringView ApiRemoveSourcePlugin("api.removeSourcePlugin");
+inline constexpr QLatin1StringView ApiUpdateSourcePlugin("api.updateSourcePlugin");
 inline constexpr QLatin1StringView DownloadRetryTask("download.retryTask");
 inline constexpr QLatin1StringView DownloadRemoveTask("download.removeTask");
 inline constexpr QLatin1StringView DownloadSetDownloadPath("download.setDownloadPath");

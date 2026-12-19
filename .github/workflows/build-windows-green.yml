@@ -1,0 +1,143 @@
+name: Build Windows Green
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-green:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Qt 6.12.1 (aqtinstall)
+        shell: pwsh
+        run: |
+          pip install git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
+          if ($LASTEXITCODE -ne 0) { throw "pip install aqtinstall 失败" }
+
+          aqt install-qt windows desktop 6.12.1 win64_llvm_mingw -O "D:/Qt" -m qtmultimedia qtshadertools qt5compat
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-qt 失败" }
+
+          aqt install-tool windows desktop tools_llvm_mingw1706 -O "D:/Qt"
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-tool tools_llvm_mingw1706 失败" }
+
+          aqt install-tool windows desktop tools_ninja -O "D:/Qt"
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-tool tools_ninja 失败" }
+
+          echo "D:/Qt/6.12.1/llvm-mingw_64/bin" | Out-File -Append $env:GITHUB_PATH
+          echo "D:/Qt/Tools/llvm-mingw1706_64/bin" | Out-File -Append $env:GITHUB_PATH
+          echo "D:/Qt/Tools/Ninja" | Out-File -Append $env:GITHUB_PATH
+
+      - name: Locate Qt installation
+        shell: pwsh
+        run: |
+          $cfg = Get-ChildItem -Path "D:/Qt" -Recurse -Filter "Qt6Config.cmake" -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+          if (-not $cfg) {
+            Write-Host "!! FATAL: D:/Qt 下找不到 Qt6Config.cmake"
+            Get-ChildItem "D:/Qt" -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+            exit 1
+          }
+          $prefix = $cfg.FullName -replace '[/\\]lib[/\\]cmake[/\\]Qt6[/\\]Qt6Config\.cmake$', ''
+          if ($prefix -eq $cfg.FullName) { throw "无法从 $($cfg.FullName) 推导 Qt prefix" }
+          Write-Host "Found Qt at: $prefix"
+          echo "QT_PREFIX=$prefix" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Build zlib
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib.git zlib-src
+          if ($LASTEXITCODE -ne 0) { throw "clone zlib 失败" }
+          cmake -S zlib-src -B zlib-build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=clang `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE/zlib-install"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build zlib-build
+          if ($LASTEXITCODE -ne 0) { throw "zlib 构建失败" }
+          cmake --install zlib-build
+          if ($LASTEXITCODE -ne 0) { throw "zlib 安装失败" }
+          echo "ZLIB_ROOT=$env:GITHUB_WORKSPACE/zlib-install" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Sync FFmpeg import libs (if needed)
+        shell: pwsh
+        run: |
+          $raw = [IO.File]::ReadAllText((Resolve-Path 'ffmpeg\lib\libavcodec.dll.a'), [Text.Encoding]::Latin1)
+          if ($raw -notmatch 'avcodec-63\.dll') {
+            .\cmake\fetch_ffmpeg.ps1 -QtBin "D:/Qt/6.12.1/llvm-mingw_64/bin" -Toolchain "D:/Qt/Tools/llvm-mingw1706_64/bin"
+            if ($LASTEXITCODE -ne 0) { throw "fetch_ffmpeg.ps1 重建导入库失败" }
+          }
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=clang `
+            -DCMAKE_CXX_COMPILER=clang++ `
+            -DCMAKE_PREFIX_PATH="$env:QT_PREFIX" `
+            -DZLIB_ROOT="$env:GITHUB_WORKSPACE/zlib-install" `
+            -DZLIB_USE_STATIC_LIBS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Copy LLVM-MinGW runtime
+        shell: pwsh
+        run: |
+          $dst = "build/bin"
+          $toolBin = "D:/Qt/Tools/llvm-mingw1706_64/bin"
+          foreach ($dll in @("libc++.dll", "libunwind.dll")) {
+            if (-not (Test-Path "$dst/$dll")) {
+              $found = Get-ChildItem $toolBin -Filter $dll -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($found) { Copy-Item $found.FullName $dst -Force }
+            }
+          }
+
+      - name: Runtime self-check
+        shell: pwsh
+        run: |
+          & .\build\bin\QueMusic.exe --self-check
+          if ($LASTEXITCODE -ne 0) { throw "QueMusic --self-check failed ($LASTEXITCODE)" }
+
+      - name: Read version
+        shell: pwsh
+        run: |
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if ($cmake -match 'project\s*\(\s*QueMusic\s+VERSION\s+(\d+\.\d+\.\d+)') {
+            echo "APP_VERSION=$($Matches[1])" | Out-File -Append $env:GITHUB_ENV
+            Write-Host "提取到版本号: $($Matches[1])"
+          } else {
+            throw "无法从 CMakeLists.txt 提取版本号"
+          }
+
+      - name: Package green build
+        shell: pwsh
+        run: |
+          $name = "QueMusic-$env:APP_VERSION-win64-green"
+          $stage = "dist/$name"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "build/bin/*" $stage -Recurse -Force
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip" -CompressionLevel Optimal
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: Upload green package
+        uses: actions/upload-artifact@v4
+        with:
+          name: QueMusic-windows-green
+          path: dist/*-green.zip
+          if-no-files-found: error

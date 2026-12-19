@@ -278,6 +278,12 @@ void ApiRpcHandler::handleApiRequest(QLocalSocket *client, qint64 id,
         return;
     }
 
+    if (method == IpcMethod::ApiUpdateSourcePlugin) {
+        m_api->updateSourcePlugin();
+        respondOk(client, id);
+        return;
+    }
+
     respondError(client, id, QStringLiteral("Unknown api method: ") + method);
 }
 

@@ -78,7 +78,8 @@ Item {
                 x: 20
                 y: 42
                 width: parent.width - 200
-                text: (card.modelData.description || card.modelData.file || "")
+                text: (card.modelData.lx ? "落雪音乐 API" + (card.modelData.version ? " " + card.modelData.version : "") + " · " : "")
+                      + (card.modelData.description || card.modelData.file || "")
                 color: Theme.textColor
                 font.pixelSize: Style.textTip
                 elide: Text.ElideRight
@@ -116,7 +117,7 @@ Item {
     Text {
         visible: manager.plugins.length === 0
         anchors.centerIn: parent
-        text: "还没有音源插件，点右上角导入 .js"
+        text: "还没有音源插件，应用会自动从 Gitee 同步落雪音源，也可点右上角导入 .js"
         color: Theme.textColor
         font.pixelSize: Style.textmain
     }
@@ -125,6 +126,15 @@ Item {
         anchors.right: parent.right
         y: 12
         spacing: 8
+        QButton {
+            height: 36
+            text: "更新音源"
+            iconCharacter: "\uf021"
+            buttonColor: Theme.secondaryColor
+            borderColor: Theme.sideColor
+            borderWidth: 1
+            onClicked: MusicApi.updateSourcePlugin()
+        }
         QButton {
             height: 36
             text: "导入 JS"
@@ -171,28 +181,11 @@ Item {
 
     QAlertDialog {
         id: sourceDialog
-        title: "注意"
-        message: "QueMusic音源插件系统使用自研引擎，基于JavaScript语言，提供音源播放地址接口。可以将其他平台例如洛雪音乐的音源插件转换为QueMusic音源插件。建议复制处理文本并附上其他平台插件发送给任意AI Agent处理"
+        title: "音源说明"
+        message: "已支持落雪音乐 API（globalThis.lx）音源：应用启动时会自动从 Gitee 仓库（xiangjiao780/ame/音源）拉取最新音源并自动启用，也可以点击「更新音源」手动更新。原有的 QueMusic 原生音源插件（meta + musicUrl 等）仍然兼容。"
         isInput: false
         blurSource: manager.blurSource
-        confirmText: "复制并前往"
-        cancelText: "复制"
-        TextInput {
-            id: agentText
-            text: "你好，这是我的音源插件，请你把他转换为QueMusic专用音源插件并交付一个js文件，这是文档地址：https://quemusic.top/pluginsdoc.txt"
-            visible: false
-        }
-
-        onConfirm: {
-            //agentText.selectAll();
-            //agentText.copy();
-            App.copyText("你好，这是我的音源插件，请你把他转换为QueMusic专用音源插件并交付一个js文件，这是文档地址：https://quemusic.top/pluginsdoc.txt");
-            Qt.openUrlExternally("https://yuanbao.tencent.com/");
-        }
-        onCancel: {
-            //agentText.selectAll();
-            //agentText.copy();
-            App.copyText("你好，这是我的音源插件，请你把他转换为QueMusic专用音源插件并交付一个js文件，这是文档地址：https://quemusic.top/pluginsdoc.txt");
-        }
+        confirmText: "知道了"
+        cancelText: "关闭"
     }
 }

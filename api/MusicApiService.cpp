@@ -24,6 +24,7 @@
 #include "ipc/IpcClient.h"
 #include "ipc/IpcProtocol.h"
 #include "playback/Playback.h"
+#include "sources/LxSourceRepo.h"
 #include "sources/ScriptSourceHost.h"
 
 #include "../cpp/AccountManager.h"
@@ -149,6 +150,7 @@ MusicApiService::MusicApiService(QObject *parent)
         connect(m_scripts.get(), &ScriptSourceHost::resultReady, this, &MusicApiService::handleResult);
         connect(m_scripts.get(), &ScriptSourceHost::pluginsChanged, this, [this] {
             rebuildSources();
+            ensureManagedSourceEnabled();
             refreshSourcePlugins();
         });
     }
@@ -254,6 +256,22 @@ MusicApiService::MusicApiService(QObject *parent)
     rebuildSources();
     if (m_scripts)
         m_scripts->reload();
+    if (!isUiClient() && m_scripts) {
+        const QStringList launchArgs = QCoreApplication::arguments();
+        const bool headless = launchArgs.contains(QStringLiteral("--self-check"))
+                              || launchArgs.contains(QStringLiteral("--ipc-self-test"));
+        if (!headless) {
+            m_sourceRepo = std::make_unique<LxSourceRepo>(sourcesDir, this);
+            connect(m_sourceRepo.get(), &LxSourceRepo::finished, this,
+                    [this](bool ok, bool updated, const QString &message) {
+                        if (updated && m_scripts)
+                            m_scripts->reload();
+                        if (!message.isEmpty())
+                            emit warned(message, ok ? 1 : 2);
+                    });
+            m_sourceRepo->checkForUpdate(false);
+        }
+    }
     refreshCredentials();
 
     m_requestWatchdog.setSingleShot(true);
@@ -504,6 +522,39 @@ void MusicApiService::reloadSources()
     }
     if (m_scripts)
         m_scripts->reload();
+}
+
+void MusicApiService::updateSourcePlugin()
+{
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::ApiUpdateSourcePlugin);
+        return;
+    }
+    if (!m_sourceRepo) {
+        emit warned(QStringLiteral("当前无法更新落雪音源"), 2);
+        return;
+    }
+    m_sourceRepo->checkForUpdate(true);
+}
+
+void MusicApiService::ensureManagedSourceEnabled()
+{
+    if (!m_scripts || isUiClient())
+        return;
+    const QString managed = LxSourceRepo::managedFileName();
+    const QVariantList plugins = m_scripts->plugins();
+    for (const QVariant &value : plugins) {
+        const QVariantMap map = value.toMap();
+        if (map.value(QStringLiteral("file")).toString() != managed)
+            continue;
+        const QString id = QString::number(map.value(QStringLiteral("id")).toInt());
+        const QVariant current = AppSettings::value(QStringLiteral("Plugins/source"), id);
+        if (!current.isValid() || !current.toBool()) {
+            AppSettings::setValue(QStringLiteral("Plugins/source"), id, true);
+            AppSettings::sync();
+        }
+        return;
+    }
 }
 
 void MusicApiService::send(const QString &action, const QVariantMap &args, int source,

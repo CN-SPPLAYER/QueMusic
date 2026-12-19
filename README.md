@@ -148,6 +148,13 @@ QueMusic 基于SqueUI组件库，SqueUI拥有极致精简的框架，强大的�
 
 ---
 
+## 落雪音乐音源
+
+QueMusic 支持直接加载落雪音乐 API（`globalThis.lx`）音源脚本：应用启动时会自动从
+Gitee 仓库 `xiangjiao780/ame` 的 `音源` 目录下载最新脚本并自动启用，也可在
+「设置 → 插件 → 音源」点击「更新音源」手动更新。落雪音源会在内置平台没有可用播放
+地址或仅有试听片段时接管播放（支持酷狗 / 网易云 / QQ 音乐），断网时继续使用本地缓存。
+
 ## 本地歌词加载
 
 本地歌曲的歌词按以下优先级读取：同目录同名 `.lrc` → 音频内嵌歌词 → 在线匹配 → 「纯音乐，请欣赏」占位。
@@ -213,7 +220,7 @@ QueMusic/
 ├── main.cpp / main.qml       入口
 ├── cpp/                      C++ 模块：音频引擎、曲库、下载、账号、日志
 ├── widgets/                      C++ 主后端
-├── api/                      在线音源框架：酷狗 / 网易云 / B站 / QQ音乐 / Spotify / Apple Music + JS 音源插件
+├── api/                      在线音源框架：酷狗 / 网易云 / B站 / QQ音乐 / Spotify / Apple Music + JS 音源插件（支持落雪音乐 API）
 ├── components/               自研 QML 组件
 ├── layout/  pages/  centers/ 布局、普通页面、沉浸播放页
 ├── lyricsui/  shaders/       歌词界面、GLSL 着色器

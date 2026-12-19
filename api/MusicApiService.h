@@ -28,6 +28,7 @@ class ApiResultRouter;
 class BilibiliApi;
 class KugouApi;
 class LocalMedia;
+class LxSourceRepo;
 class MvProxy;
 class NeteaseCloudApi;
 class AppleMusicApi;
@@ -121,6 +122,7 @@ public:
     Q_INVOKABLE QString sourceNameOf(int source) const;
     Q_INVOKABLE QVariantMap selfCheck() const;
     Q_INVOKABLE void reloadSources();
+    Q_INVOKABLE void updateSourcePlugin();
 
     OnlineListModel *searchSongsResults() { return &m_searchSongsResults; }
 
@@ -307,6 +309,7 @@ private:
     void rebuildSources();
     void rebuildPluginMappings();
     void refreshSourcePlugins();
+    void ensureManagedSourceEnabled();
     void refreshAccountState();
     void onIpcEvent(const QString &event, const QCborMap &payload);
     void seedQualityCacheFromRemote(const QString &baseHash, const QString &playHash,
@@ -341,6 +344,7 @@ private:
     std::unique_ptr<SpotifyApi> m_spotify;
     std::unique_ptr<AppleMusicApi> m_apple;
     std::unique_ptr<ScriptSourceHost> m_scripts;
+    std::unique_ptr<LxSourceRepo> m_sourceRepo;
     std::unique_ptr<QualityHashCache> m_qualityCache;
     std::unique_ptr<LocalMedia> m_localMedia;
     std::unique_ptr<ApiResultRouter> m_router;

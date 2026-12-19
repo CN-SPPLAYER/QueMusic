@@ -4,6 +4,7 @@
 #include "ScriptSourceHost.h"
 
 #include "ApiActions.h"
+#include "LxSourceEngine.h"
 
 #include <QCryptographicHash>
 #include <QDebug>
@@ -18,6 +19,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <utility>
@@ -80,6 +82,55 @@ private:
 };
 
 namespace {
+
+QVariantMap parseLxHeader(const QString &script)
+{
+    QVariantMap info;
+    const QRegularExpression commentRe(QStringLiteral("^\\s*/\\*([\\s\\S]*?)\\*/"));
+    const QRegularExpressionMatch comment = commentRe.match(script);
+    if (!comment.hasMatch())
+        return info;
+    const QRegularExpression fieldRe(QStringLiteral("^\\s*\\*?\\s*@(\\w+)\\s+(.+?)\\s*$"));
+    const QStringList lines = comment.captured(1).split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QRegularExpressionMatch field = fieldRe.match(line);
+        if (!field.hasMatch())
+            continue;
+        const QString key = field.captured(1).toLower();
+        if (key != QLatin1String("name") && key != QLatin1String("description")
+            && key != QLatin1String("version") && key != QLatin1String("author")
+            && key != QLatin1String("homepage"))
+            continue;
+        if (!info.contains(key))
+            info.insert(key, field.captured(2).trimmed());
+    }
+    return info;
+}
+
+bool looksLikeLxScript(const QString &script)
+{
+    if (script.contains(QLatin1String("EVENT_NAMES")) && script.contains(QLatin1String("inited"))) {
+        if (script.contains(QLatin1String("globalThis.lx")) || script.contains(QLatin1String("globalThis['lx']"))
+            || script.contains(QLatin1String("globalThis[\"lx\"]")) || script.contains(QLatin1String("window.lx"))
+            || script.contains(QLatin1String("lx =")) || script.contains(QLatin1String("lx=")))
+            return true;
+    }
+    if (script.contains(QLatin1String("globalThis")) && !script.contains(QLatin1String("var meta"))
+        && !script.contains(QLatin1String("meta =")))
+        return parseLxHeader(script).contains(QStringLiteral("name"));
+    return false;
+}
+
+QString lxSourceForPlatform(int platform)
+{
+    if (platform == ApiSource::Kugou)
+        return QStringLiteral("kg");
+    if (platform == ApiSource::Netease)
+        return QStringLiteral("wy");
+    if (platform == ApiSource::QQMusic)
+        return QStringLiteral("tx");
+    return {};
+}
 
 // 稳定 source id：基于 meta.id（缺省为文件名）的 SHA-1，跨重启不变，
 // 避免插件排序变化导致用户配置里的 songSource 指向别的插件。
@@ -222,8 +273,10 @@ QVariant shapeResult(const QString &action, const QVariant &raw, int source,
 
 ScriptSourceWorker::~ScriptSourceWorker()
 {
-    for (Entry *entry : std::as_const(m_entries))
+    for (Entry *entry : std::as_const(m_entries)) {
         delete entry->js;
+        delete entry->lx;
+    }
     qDeleteAll(m_entries);
 }
 
@@ -245,19 +298,26 @@ ScriptSourceWorker::Entry *ScriptSourceWorker::find(int id) const
 
 void ScriptSourceWorker::reload(const QString &dir)
 {
-    if (m_inCall) {
+    if (m_inCall || m_reloading) {
         // fetch() 的嵌套事件循环会重入这里：此刻删 QJSEngine 等于释放正在执行的栈
         m_reloadPending = true;
         m_reloadDir = dir;
         return;
     }
     reloadNow(dir);
+    if (m_reloadPending || !m_pending.isEmpty()) {
+        m_inCall = true;
+        drain();
+    }
 }
 
 void ScriptSourceWorker::reloadNow(const QString &dir)
 {
-    for (Entry *entry : std::as_const(m_entries))
+    m_reloading = true;
+    for (Entry *entry : std::as_const(m_entries)) {
         delete entry->js;
+        delete entry->lx;
+    }
     qDeleteAll(m_entries);
     m_entries.clear();
 
@@ -269,14 +329,55 @@ void ScriptSourceWorker::reloadNow(const QString &dir)
         QFile script(root.filePath(file));
         if (!script.open(QIODevice::ReadOnly))
             continue;
+        const QString scriptText = QString::fromUtf8(script.readAll());
+
+        if (looksLikeLxScript(scriptText)) {
+            const QVariantMap header = parseLxHeader(scriptText);
+            QString name = header.value(QStringLiteral("name")).toString();
+            if (name.isEmpty())
+                name = QFileInfo(file).completeBaseName();
+            auto *engine = new LxSourceEngine(network(), root.filePath(file));
+            const QVariantMap scriptInfo{
+                {QStringLiteral("name"), name},
+                {QStringLiteral("description"), header.value(QStringLiteral("description"))},
+                {QStringLiteral("version"), header.value(QStringLiteral("version"))},
+                {QStringLiteral("author"), header.value(QStringLiteral("author"))},
+                {QStringLiteral("homepage"), header.value(QStringLiteral("homepage"))},
+                {QStringLiteral("rawScript"), scriptText},
+            };
+            QString error;
+            if (!engine->load(scriptText.toUtf8(), scriptInfo, &error)) {
+                qWarning() << "[sources] 落雪音源加载失败:" << file << error;
+                delete engine;
+                continue;
+            }
+            auto *entry = new Entry;
+            entry->lx = engine;
+            entry->file = file;
+            entry->id = stablePluginId(QStringLiteral("lx:") + name, usedIds);
+            entry->name = name;
+            m_entries << entry;
+            list << QVariantMap{
+                {QStringLiteral("id"), entry->id},
+                {QStringLiteral("name"), name},
+                {QStringLiteral("file"), file},
+                {QStringLiteral("plugin"), true},
+                {QStringLiteral("lx"), true},
+                {QStringLiteral("version"), header.value(QStringLiteral("version"))},
+                {QStringLiteral("author"), header.value(QStringLiteral("author"))},
+                {QStringLiteral("description"), header.value(QStringLiteral("description"))},
+                {QStringLiteral("capabilities"), QStringList{QStringLiteral("url")}},
+                {QStringLiteral("sources"), engine->supportedSources()},
+            };
+            continue;
+        }
 
         auto *js = new QJSEngine;
         js->installExtensions(QJSEngine::ConsoleExtension);
         auto *http = new ScriptHttp(network(), js);
         js->globalObject().setProperty("http", js->newQObject(http));
 
-        const QJSValue evaluated = js->evaluate(QString::fromUtf8(script.readAll()),
-                                                root.filePath(file));
+        const QJSValue evaluated = js->evaluate(scriptText, root.filePath(file));
         if (evaluated.isError()) {
             qWarning() << "[sources] 插件加载失败:" << file << evaluated.toString();
             delete js;
@@ -325,12 +426,13 @@ void ScriptSourceWorker::reloadNow(const QString &dir)
             {"capabilities", capabilities},
         };
     }
+    m_reloading = false;
     emit plugins(list);
 }
 
 void ScriptSourceWorker::call(int source, const QString &action, const QVariantMap &args)
 {
-    if (m_inCall) {
+    if (m_inCall || m_reloading) {
         m_pending.append(PendingCall{source, action, args});
         return;
     }
@@ -360,6 +462,68 @@ void ScriptSourceWorker::callNow(int source, const QString &action, const QVaria
             {"error", -1},
             {"message", "plugin not found"}
         }, source);
+        return;
+    }
+
+    if (entry->lx) {
+        if (action != ApiAction::MusicInfo) {
+            emit result(action, QVariantMap{
+                {QStringLiteral("error"), -3},
+                {QStringLiteral("message"), QStringLiteral("落雪音源仅支持获取播放地址")}
+            }, source);
+            return;
+        }
+        const QString hash = args.value(ApiArg::Hash).toString();
+        const QVariant platform = args.value(QStringLiteral("platform"));
+        const QString lxSource = lxSourceForPlatform(platform.isValid() ? platform.toInt() : -1);
+        if (lxSource.isEmpty() || !entry->lx->hasSource(lxSource)) {
+            emit result(action, QVariantMap{
+                {QStringLiteral("error"), -2},
+                {QStringLiteral("message"), QStringLiteral("落雪音源不支持该平台")},
+                {ApiArg::Hash, hash},
+                {ApiArg::Type, args.value(ApiArg::Type)}
+            }, source);
+            return;
+        }
+        const QVariant qualityValue = args.value(QStringLiteral("quality"));
+        const int quality = qualityValue.isValid() ? qualityValue.toInt() : 2;
+        const QString lxQuality = quality <= 0 ? QStringLiteral("128k")
+                                 : quality == 1 ? QStringLiteral("320k")
+                                 : quality == 2 ? QStringLiteral("flac")
+                                                : QStringLiteral("flac24bit");
+        QVariantMap musicInfo;
+        musicInfo.insert(QStringLiteral("songmid"), hash);
+        musicInfo.insert(QStringLiteral("id"), hash);
+        musicInfo.insert(QStringLiteral("hash"), hash);
+        musicInfo.insert(QStringLiteral("name"), args.value(QStringLiteral("songName")).toString());
+        musicInfo.insert(QStringLiteral("singer"), args.value(QStringLiteral("author_name")).toString());
+        musicInfo.insert(QStringLiteral("albumName"), args.value(QStringLiteral("albumName")).toString());
+        const int duration = args.value(QStringLiteral("timeLength")).toInt();
+        musicInfo.insert(QStringLiteral("interval"),
+                         duration > 0 ? QStringLiteral("%1:%2")
+                                            .arg(duration / 60, 2, 10, QLatin1Char('0'))
+                                            .arg(duration % 60, 2, 10, QLatin1Char('0'))
+                                      : QString());
+        if (lxSource == QLatin1String("kg")) {
+            musicInfo.insert(QStringLiteral("_types"),
+                             QVariantMap{{lxQuality, QVariantMap{{QStringLiteral("hash"), hash}}}});
+            musicInfo.insert(QStringLiteral("albumId"), QString());
+        }
+        QString url;
+        QString message;
+        if (entry->lx->fetchMusicUrl(lxSource, lxQuality, musicInfo, &url, &message)) {
+            const QVariantMap raw{{QStringLiteral("url"), url}, {QStringLiteral("backup_url"), url}};
+            emit result(action, shapeResult(action, raw, source, args), source);
+        } else {
+            emit result(action, QVariantMap{
+                {QStringLiteral("error"), -2},
+                {QStringLiteral("message"), message.isEmpty()
+                                                ? QStringLiteral("落雪音源获取播放地址失败")
+                                                : message},
+                {ApiArg::Hash, hash},
+                {ApiArg::Type, args.value(ApiArg::Type)}
+            }, source);
+        }
         return;
     }
 

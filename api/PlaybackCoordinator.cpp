@@ -210,7 +210,11 @@ void PlaybackCoordinator::startChain(const QVariantMap &data, const QString &has
 
     const QVariantMap args{{ApiArg::Hash, hash}, {ApiArg::Id, hash}, {ApiArg::Type, 0},
                            {QStringLiteral("platform"), source},
-                           {QStringLiteral("quality"), m_soundQuality}};
+                           {QStringLiteral("quality"), m_soundQuality},
+                           {QStringLiteral("songName"), data.value(QStringLiteral("songName"))},
+                           {QStringLiteral("author_name"), data.value(QStringLiteral("author_name"))},
+                           {QStringLiteral("albumName"), data.value(QStringLiteral("album_name"))},
+                           {QStringLiteral("timeLength"), data.value(QStringLiteral("timeLength"))}};
     const QSet<int> pending = m_chainPending;
     for (int id : pending)
         emit searchRequested(ApiAction::MusicInfo, args, id);

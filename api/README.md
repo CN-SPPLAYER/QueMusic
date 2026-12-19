@@ -110,6 +110,14 @@ emit resultReady(action, data, sourceId);
 
 目录：`<配置>/BroNekoX/QueMusic/sources/*.js`（设置页可重载）。
 
+支持两种脚本：QueMusic 原生音源插件，以及标准落雪音乐 API 音源（`globalThis.lx` /
+`EVENT_NAMES.request`，由 `LxSourceEngine` 在 QuickJS 中运行，兼容 async/await）。
+落雪音源作为播放地址回退源接入，按内置平台映射（酷狗→`kg`、网易云→`wy`、QQ音乐→`tx`）。
+
+应用启动时会自动请求 Gitee 仓库 `xiangjiao780/ame` 的 `音源` 目录，下载最新的 `.js`
+保存为 `sources/lx-gitee-source.js` 并自动启用；设置 → 插件 → 音源里的「更新音源」
+按钮可手动检查更新。断网时继续使用本地已缓存音源。
+
 ```js
 var meta = {
     id: "example",              // 稳定 source id 的依据，改了会变成新音源

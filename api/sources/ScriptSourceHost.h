@@ -28,6 +28,7 @@
 
 class QJSEngine;
 class QNetworkAccessManager;
+class LxSourceEngine;
 
 class ScriptSourceWorker : public QObject
 {
@@ -50,6 +51,7 @@ private:
         QString name;
         QString file;
         QJSEngine *js = nullptr;
+        LxSourceEngine *lx = nullptr;
     };
     struct PendingCall
     {
@@ -68,6 +70,7 @@ private:
     QNetworkAccessManager *m_nam = nullptr;
     QList<PendingCall> m_pending;
     bool m_inCall = false;
+    bool m_reloading = false;
     bool m_reloadPending = false;
     QString m_reloadDir;
 };
