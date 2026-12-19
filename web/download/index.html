@@ -19,7 +19,6 @@
   var valid = saved === 'light' || saved === 'dark';
   var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
   root.dataset.theme = valid ? saved : (prefersDark ? 'dark' : 'light');
-  root.dataset.themeSource = valid ? 'user' : 'system';
 })();
 </script>
 </head>

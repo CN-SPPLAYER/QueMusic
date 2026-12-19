@@ -79,8 +79,17 @@
     update();
   }
 
+  function storedTheme() {
+    try {
+      var value = localStorage.getItem(THEME_KEY);
+      return value === 'light' || value === 'dark' ? value : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
   function initTheme() {
-    if (!root.dataset.themeSource) root.dataset.themeSource = 'system';
+    root.dataset.themeSource = storedTheme() ? 'user' : 'system';
     var theme = currentTheme();
     syncThemeMeta();
     syncThemeButton(theme);
@@ -362,6 +371,13 @@
     });
   }
 
+  var FALLBACK_COLORS = {
+    teal: '#17b78e',
+    sky: '#3f9ef5',
+    lilac: '#b48cf5',
+    bg: '#f5f6f8'
+  };
+
   function parseHexColor(value) {
     var hex = typeof value === 'string' && value.charAt(0) === '#' ? value.slice(1) : '';
     if (hex.length === 3) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
@@ -370,17 +386,21 @@
     return [(number >> 16) & 255, (number >> 8) & 255, number & 255];
   }
 
-  function colorWithAlpha(color, alpha, fallback) {
-    var rgb = parseHexColor(color) || parseHexColor(fallback) || [0, 0, 0];
+  function resolvedColor(value, fallback) {
+    return parseHexColor(value) ? value : fallback;
+  }
+
+  function colorWithAlpha(color, alpha) {
+    var rgb = parseHexColor(color);
     return 'rgba(' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + ', ' + alpha + ')';
   }
 
   function readVinylPalette() {
     return {
-      teal: cssVar('--brand-teal') || '#17b78e',
-      sky: cssVar('--brand-sky') || '#3f9ef5',
-      lilac: cssVar('--brand-lilac') || '#b48cf5',
-      bg: cssVar('--bg') || '#f5f6f8'
+      teal: resolvedColor(cssVar('--brand-teal'), FALLBACK_COLORS.teal),
+      sky: resolvedColor(cssVar('--brand-sky'), FALLBACK_COLORS.sky),
+      lilac: resolvedColor(cssVar('--brand-lilac'), FALLBACK_COLORS.lilac),
+      bg: resolvedColor(cssVar('--bg'), FALLBACK_COLORS.bg)
     };
   }
 
@@ -407,9 +427,9 @@
     var beat = haloBeat(phase);
 
     var halo = ctx.createRadialGradient(cx, cy, R * 0.95, cx, cy, R * (1.55 + beat * 0.08));
-    halo.addColorStop(0, colorWithAlpha(palette.sky, 0.16, '#3f9ef5'));
-    halo.addColorStop(0.45, colorWithAlpha(palette.lilac, 0.08, '#b48cf5'));
-    halo.addColorStop(1, colorWithAlpha(palette.sky, 0, '#3f9ef5'));
+    halo.addColorStop(0, colorWithAlpha(palette.sky, 0.16));
+    halo.addColorStop(0.45, colorWithAlpha(palette.lilac, 0.08));
+    halo.addColorStop(1, colorWithAlpha(palette.sky, 0));
     ctx.save();
     ctx.fillStyle = halo;
     ctx.beginPath();
@@ -423,7 +443,7 @@
     ctx.save();
     ctx.setLineDash([2, 11]);
     ctx.lineWidth = 1.2;
-    ctx.strokeStyle = colorWithAlpha(palette.sky, 0.22, '#3f9ef5');
+    ctx.strokeStyle = colorWithAlpha(palette.sky, 0.22);
     ctx.beginPath();
     ctx.arc(0, 0, R * 1.56, -phase * 0.12, Math.PI * 2 - phase * 0.12);
     ctx.stroke();
