@@ -500,7 +500,8 @@ QString LxSourceEngine::performHttp(const QString &url, const QJsonObject &optio
     if (!m_network)
         return encode(false, 0, {}, {}, {}, QStringLiteral("network unavailable"));
     const QUrl requestUrl(url);
-    if (!requestUrl.isValid() || requestUrl.scheme().isEmpty())
+    const QString scheme = requestUrl.scheme().toLower();
+    if (!requestUrl.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https")))
         return encode(false, 0, {}, {}, {}, QStringLiteral("invalid url"));
 
     QNetworkRequest request(requestUrl);

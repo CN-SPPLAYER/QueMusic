@@ -47,7 +47,6 @@ target_compile_definitions(quemusic_quickjs PRIVATE
     _CRT_SECURE_NO_WARNINGS
     _CRT_NONSTDC_NO_DEPRECATE
     WIN32_LEAN_AND_MEAN
-    _WIN32_WINNT=0x0601
     _GNU_SOURCE
 )
 if(UNIX)
