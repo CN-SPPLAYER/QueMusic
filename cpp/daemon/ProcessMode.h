@@ -50,6 +50,11 @@ struct LaunchOptions
     bool singleProcess = false;
     bool daemon = false;
     bool ui = false;
+    // 强制 Qt Quick 软件后端：老旧显卡、远程桌面、虚拟机或希沃白板等
+    // 无法稳定创建 D3D11/OpenGL 上下文时，可绕过 GPU 驱动启动界面。
+    bool softwareRender = false;
+    // 仅供 CI / 安装后冒烟：启动完整 QML 界面，确认窗口可见后自动退出。
+    bool uiSmoke = false;
     QString startupFile;
 };
 
@@ -72,6 +77,10 @@ inline LaunchOptions parseLaunchOptions(int argc, char *argv[])
             opts.daemon = true;
         } else if (qstrcmp(argv[i], "--ui") == 0) {
             opts.ui = true;
+        } else if (qstrcmp(argv[i], "--software") == 0) {
+            opts.softwareRender = true;
+        } else if (qstrcmp(argv[i], "--ui-smoke") == 0) {
+            opts.uiSmoke = true;
         } else {
             const QString arg = QString::fromLocal8Bit(argv[i]).trimmed();
             if (!arg.isEmpty() && !arg.startsWith(QLatin1Char('-')) && opts.startupFile.isEmpty())

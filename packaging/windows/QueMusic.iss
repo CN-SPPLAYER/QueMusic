@@ -1,24 +1,18 @@
-; QueMusic Inno Setup 脚本
+﻿; QueMusic Inno Setup 脚本（Windows 安装版）
 ;
-; 基于原有 QueMusicPack.iss 整理，保留原 AppId（升级路径不变），改为相对路径，
-; 并去掉应用并不支持的 .myp 文件关联。
+; 与旧版 GREEN 压缩包不同：安装程序会把完整运行库、Qt 平台插件、QML 模块、
+; FFmpeg 多媒体后端与软件渲染后备一起安装到 {app}，并在开始菜单提供
+; “QueMusic（软件渲染）”入口，适合老旧显卡、远程桌面、虚拟机和希沃白板。
 ;
-; 用法：
-;   iscc /DBuildDir="C:\path\to\deployed\bin" packaging\windows\QueMusic.iss
+; 用法（通常由 packaging/windows/build-installer.ps1 调用）：
+;   iscc /DBuildDir="D:\path\to\deployed\bin" /DMyAppVersion=0.9.2 /DOutputDir="D:\path\to\dist" packaging\windows\QueMusic.iss
 ;
 ; BuildDir 应是已执行 windeployqt 的目录（包含 QueMusic.exe 与 Qt 运行库）。
-;
 ; 签名：先签 build\bin 里的 exe/dll，再编译安装包，最后签安装包。
-;   iscc /DBuildDir="...\bin" /DMyAppVersion=0.9.0 packaging\windows\QueMusic.iss
-;   packaging\windows\sign.ps1 -Path ..\..\dist\QueMusic-0.9.0-win64-setup.exe -Thumbprint ...
-;
-; 若在 Inno IDE / 命令行配置了 SignTool，可启用下面两行让卸载器也带签名：
-; SignTool=signtool
-; SignedUninstaller=yes
 
 #define MyAppName "QueMusic"
 #ifndef MyAppVersion
-  // 兜底默认值：GitHub Actions 会用 /DMyAppVersion= 注入 CMakeLists 的真实版本
+  // 兜底默认值：GitHub Actions / build-installer.ps1 会用 /DMyAppVersion= 注入 CMakeLists 的真实版本
   #define MyAppVersion "0.9.2"
 #endif
 #define MyAppPublisher "BroNekoX"
@@ -26,7 +20,11 @@
 #define MyAppExeName "QueMusic.exe"
 
 #ifndef BuildDir
-  #define BuildDir "..\..\build\Desktop_Qt_6_10_3_llvm_mingw_64_bit_Release\bin"
+  #define BuildDir "..\..\build\Desktop_Qt_6_12_1_llvm_mingw_64_bit_Release\bin"
+#endif
+
+#ifndef OutputDir
+  #define OutputDir "..\..\dist"
 #endif
 
 [Setup]
@@ -39,20 +37,36 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-DefaultDirName={autopf}\{#MyAppName}
-UninstallDisplayIcon={app}\{#MyAppExeName}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} Setup
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
+
+; Qt 6.12 官方最低支持 Windows 10 1809（build 17763）64 位；提前在安装向导拦截，
+; 避免安装完成后才在加载 Qt6Core.dll 时失败。
+MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+
+; 默认按当前用户安装（无需管理员权限，落到用户可写的 Programs 目录），
+; 需要安装给所有用户时可在向导中选择或使用 /ALLUSERS。
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog commandline
+DefaultDirName={autopf}\{#MyAppName}
 DisableProgramGroupPage=yes
+AllowNoIcons=yes
 LicenseFile=..\..\LICENSE
 InfoBeforeFile=..\..\NOTICE
-PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=..\..\dist
+OutputDir={#OutputDir}
 OutputBaseFilename=QueMusic-{#MyAppVersion}-win64-setup
 SetupIconFile=..\..\resources\icon.ico
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.dll
+RestartApplications=no
+SetupLogging=yes
 
 [Languages]
 ; 简体中文翻译随仓库分发（取自 jrsoftware/issrc 官方 main 分支）：
@@ -66,11 +80,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 运行目录里的 logs/data/Account.ini 是运行期残留，不封进安装包。
+Source: "{#BuildDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.ilk,*.exp,*.lib,logs\*,data\*,Account.ini"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "README-installed.txt"; DestDir: "{app}"; DestName: "使用说明.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{autoprograms}\{#MyAppName}（软件渲染）"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--software"; WorkingDir: "{app}"; Comment: "强制使用 CPU 软件渲染，适合老旧显卡、远程桌面或虚拟机"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

@@ -74,11 +74,13 @@ jobs:
     uses: ./.github/workflows/build-linux-tar.yml
     secrets: inherit
 
-  # Windows 安装包也已纳入：build-windows.yml 会从 CMakeLists.txt 提取版本
-  # 并注入 Inno Setup，产物 artifact 名固定为 QueMusic-windows
+  # Windows 只产出 Inno Setup 安装程序：build-windows.yml 会从 CMakeLists.txt
+  # 提取版本并注入 Inno Setup，产物 artifact 名固定为 QueMusic-windows-installer。
   windows:
     name: Windows 安装包（llvm-mingw + Inno Setup）
     uses: ./.github/workflows/build-windows.yml
+    with:
+      release_tag: ''
     secrets: inherit
 
   # ── 汇总产物，建/更新 Release ─────────────────────────────────────
@@ -91,13 +93,16 @@ jobs:
       - name: 检出仓库
         uses: actions/checkout@v4
 
-      - name: 下载四个平台的产物
+      - name: 下载各平台的产物
         uses: actions/download-artifact@v4
         with:
           path: dist
 
       - name: 列出拿到的文件
-        run: find dist -type f | sort
+        run: |
+          find dist -type f | sort
+          # 汇总 Windows 安装包校验和（artifact 里是 .sha256，Release 里生成统一 SHA256SUMS.txt）
+          find dist -name '*.sha256' -type f -exec cat {} \; | sort > dist/SHA256SUMS.txt
 
       - name: 创建（或更新）Release
         env:
@@ -118,7 +123,7 @@ jobs:
           # 排除裸 QueMusic.exe：QueMusic-windows artifact 里为调试保留了它，但没有随包
           # Qt 运行库、离了安装包无法独立运行，不能上 Release（windows 子流程同理只挂 dist/*.exe）。
           mapfile -t FILES < <(find dist -type f \
-            \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.tar.xz' -o -name '*.tar.gz' -o -name '*.exe' \) \
+            \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.tar.xz' -o -name '*.tar.gz' -o -name '*.exe' -o -name 'SHA256SUMS.txt' \) \
             ! -name 'QueMusic.exe' | sort)
           [ "${#FILES[@]}" -gt 0 ] || { echo "::error::没拿到任何产物，检查四个平台是否都构建成功"; exit 1; }
           echo "将上传以下文件："
@@ -130,8 +135,9 @@ jobs:
           else
             ARGS+=(--generate-notes)
           fi
-          if [ "$IS_DRAFT" = "true" ]; then ARGS+=(--draft); fi
-          if [ "$IS_PRERELEASE" = "true" ]; then ARGS+=(--prerelease); fi
+          # GitHub Actions 的 boolean input 在表达式里可能被序列化为字符串；两种都接受。
+          case "${IS_DRAFT,,}" in true|1|yes) ARGS+=(--draft) ;; esac
+          case "${IS_PRERELEASE,,}" in true|1|yes) ARGS+=(--prerelease) ;; esac
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG 已存在 → 追加/覆盖产物"

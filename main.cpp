@@ -22,6 +22,7 @@
 #include <QLockFile>
 #include <QMetaObject>
 #include <QMetaType>
+#include <QOperatingSystemVersion>
 #include <QProcess>
 #include <QSettings>
 #include <QStandardPaths>
@@ -29,6 +30,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVersionNumber>
+#include <QWindow>
 #include <QtQml/QQmlContext>
 #include <QtQml/QQmlEngine>
 #include <QtQuick/QQuickWindow>
@@ -63,14 +65,49 @@
 
 extern void qml_register_types_QueMusic();
 
+#if defined(Q_OS_WIN)
+static bool ensureSupportedWindows()
+{
+    // Qt 6.12 最低支持 Windows 10 1809（build 17763）。低于该版本时 Qt 的 DLL
+    // 会缺少系统 API 而加载失败或行为异常，这里尽早给出可读提示。
+    // 注：Windows 7 在加载器阶段就会失败，走不到这里。
+    const QOperatingSystemVersion current = QOperatingSystemVersion::current();
+    if (current >= QOperatingSystemVersion(QOperatingSystemVersion::Windows, 10, 0, 17763))
+        return true;
+
+    const QString text = QStringLiteral(
+        "QueMusic 需要 Windows 10 1809（64 位）或更高版本。\n\n"
+        "当前系统：%1\n"
+        "Windows 7 / 8 / 8.1 及 32 位 Windows 不受支持；"
+        "安装 VC++ 运行库或系统补丁无法解决。")
+        .arg(current.name());
+    MessageBoxW(nullptr, reinterpret_cast<const wchar_t *>(text.utf16()),
+                L"QueMusic", MB_OK | MB_ICONERROR);
+    return false;
+}
+#endif
+
 // 渲染相关开关必须早于 QApplication
-static void applyRenderOptions(const QString &configPath)
+static void applyRenderOptions(const QString &configPath, bool forceSoftwareRender = false)
 {
     const Config::RenderOptions options = Config::readRenderOptions(configPath);
-    switch (options.gpuRenderMode) {
-    case 1: qputenv("QSG_RHI_BACKEND", "opengl"); break;
-    case 2: qputenv("QSG_RHI_BACKEND", "vulkan"); break;
-    case 3: qputenv("QT_QUICK_BACKEND", "software"); break;
+    const bool softwareRequested = forceSoftwareRender
+        || qEnvironmentVariableIntValue("QUEMUSIC_FORCE_SOFTWARE") != 0;
+    if (softwareRequested) {
+        // 命令行显式要求软件渲染时覆盖配置与外部 RHI 选择，避免老旧显卡上
+        // 仍尝试 D3D11/OpenGL 导致窗口无法创建。
+        qunsetenv("QSG_RHI_BACKEND");
+        qputenv("QT_QUICK_BACKEND", "software");
+        qInfo().noquote() << "[render] QT_QUICK_BACKEND=software (software renderer requested)";
+    } else {
+        switch (options.gpuRenderMode) {
+        case 1: qputenv("QSG_RHI_BACKEND", "opengl"); break;
+        case 2: qputenv("QSG_RHI_BACKEND", "vulkan"); break;
+        case 3:
+            qunsetenv("QSG_RHI_BACKEND");
+            qputenv("QT_QUICK_BACKEND", "software");
+            break;
+        }
     }
     if (options.timerAnimator)
         qputenv("QSG_NO_VSYNC", "1");
@@ -268,7 +305,7 @@ static DaemonEnsureResult ensureDaemonRunning(const QString &exePath,
     return DaemonEnsureResult::Failed;
 }
 
-static int runSingleProcess(int argc, char *argv[])
+static int runSingleProcess(int argc, char *argv[], const LaunchOptions &launch)
 {
     setProcessMode(ProcessMode::SingleProcess);
 
@@ -276,7 +313,7 @@ static int runSingleProcess(int argc, char *argv[])
     WindowsAppIdentity::applyProcessIdentity();
 
     const QString configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    applyRenderOptions(configPath);
+    applyRenderOptions(configPath, launch.softwareRender);
 
     QApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
@@ -322,8 +359,27 @@ static int runSingleProcess(int argc, char *argv[])
     App::create(&engine, nullptr);
     App::instance()->showMainWindow();
 
-    // 首次运行才写注册表/快捷方式
-    QTimer::singleShot(0, &application, [] { WindowsAppIdentity::ensureShellIntegration(); });
+    if (launch.uiSmoke) {
+        // 安装包冒烟：等主窗口完成创建与首次渲染后自动退出，不写注册表/快捷方式。
+        QTimer::singleShot(5000, &application, [&application] {
+            bool visibleQmlWindow = false;
+            const QWindowList windows = QGuiApplication::topLevelWindows();
+            for (QWindow *window : windows) {
+                if (window && window->isVisible() && qobject_cast<QQuickWindow *>(window)) {
+                    visibleQmlWindow = true;
+                    break;
+                }
+            }
+            qInfo().noquote() << "[ui-smoke]" << (visibleQmlWindow ? "PASS" : "FAIL")
+                              << "visibleQmlWindow=" << visibleQmlWindow
+                              << "software="
+                              << (qEnvironmentVariable("QT_QUICK_BACKEND") == QLatin1String("software"));
+            application.exit(visibleQmlWindow ? 0 : 1);
+        });
+    } else {
+        // 首次运行才写注册表/快捷方式
+        QTimer::singleShot(0, &application, [] { WindowsAppIdentity::ensureShellIntegration(); });
+    }
 
     const int exitCode = application.exec();
     AppSettings::sync();
@@ -385,7 +441,7 @@ static int runUiClient(int argc, char *argv[], const LaunchOptions &launch)
     WindowsAppIdentity::applyProcessIdentity();
 
     const QString configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    applyRenderOptions(configPath);
+    applyRenderOptions(configPath, launch.softwareRender);
 
     QApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
@@ -475,7 +531,14 @@ static int runUiClient(int argc, char *argv[], const LaunchOptions &launch)
 
 int main(int argc, char *argv[])
 {
+#if defined(Q_OS_WIN)
+    if (!ensureSupportedWindows())
+        return 1;
+#endif
     const LaunchOptions launch = parseLaunchOptions(argc, argv);
+    // --software 对本次启动拉起的 daemon / 后续 UI 子进程同样生效（daemon 会继承环境）。
+    if (launch.softwareRender)
+        qputenv("QUEMUSIC_FORCE_SOFTWARE", "1");
 
     if (launch.ipcSelfTest) {
         QCoreApplication app(argc, argv);
@@ -505,14 +568,16 @@ int main(int argc, char *argv[])
         return ok ? 0 : 1;
     }
 
-    if (launch.singleProcess)
-        return runSingleProcess(argc, argv);
+    if (launch.singleProcess || launch.uiSmoke)
+        return runSingleProcess(argc, argv, launch);
 
     if (launch.daemon)
         return runDaemon(argc, argv);
 
     const QString exePath = currentExecutablePath(argc > 0 ? argv[0] : nullptr);
-    const DaemonEnsureResult ensured = ensureDaemonRunning(exePath, launch.startupFile, launch.ui);
+    // --software 时不把请求转交给已有 daemon 的旧 UI，直接拉起本次软件渲染 UI。
+    const DaemonEnsureResult ensured = ensureDaemonRunning(
+        exePath, launch.startupFile, launch.ui || launch.softwareRender);
     if (ensured == DaemonEnsureResult::ForwardedToExisting)
         return 0;
     if (ensured == DaemonEnsureResult::Failed)

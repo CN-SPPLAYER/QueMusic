@@ -14,11 +14,65 @@
 
 | 平台 | 产物 | 打包位置 | 是否需要本机 |
 |------|------|----------|--------------|
-| **Windows** | `QueMusic-setup.exe`（Inno Setup） | 本机 | ✅ 需要 Windows |
+| **Windows** | `QueMusic-<版本>-win64-setup.exe`（Inno Setup 安装程序） | 本机或 GitHub Actions | ✅ 本机构建需要 Windows；Actions 用 `windows-latest` |
 | **Linux** | `QueMusic-x86_64.AppImage` | 本机（任何发行版） | ✅ 需要 Linux |
 | **macOS** | `QueMusic-0.1.0-macOS-{arm64,x86_64}.dmg` | GitHub Actions 云端 | ❌ 不需要 Mac！ |
 
-## 二、macOS 打包（无需 Mac，用 GitHub Actions）
+## 二、Windows 安装程序（不再分发 GREEN 压缩包）
+
+### 产物与运行要求
+
+- 只发布 **Inno Setup 安装程序** `QueMusic-<版本>-win64-setup.exe`，并附 SHA-256 校验文件；
+  不再构建或发布 GREEN 压缩包。
+- 支持 **Windows 10 1809（内部版本 17763）及更高版本、64 位**（含 Windows 11 64 位）；
+  不支持 32 位 Windows 与 Windows 7 / 8 / 8.1（Qt 6.12 的官方基线）。
+- 安装程序已内含 Qt 6.12.1、FFmpeg 9.0.2、LLVM-MinGW 运行时（`libc++.dll`、`libunwind.dll`）、
+  Qt 平台/图像/多媒体/SQL 插件、实际用到的 QML 模块以及软件 OpenGL 后备
+  `opengl32sw.dll`，目标电脑无需另装 Qt 或 VC++ 运行库。
+- 默认按当前用户安装到 `%LOCALAPPDATA%\Programs\QueMusic`（无需管理员权限）；
+  向导中可选择为所有用户安装，命令行可传 `/ALLUSERS`。
+
+### 旧显卡 / 远程桌面 / 希沃白板的启动方式
+
+安装后开始菜单会提供两个入口：
+
+1. **QueMusic**：默认渲染路径（由 Qt 按系统选择 D3D11 / OpenGL 等 GPU 后端）。
+2. **QueMusic（软件渲染）**：等价于 `QueMusic.exe --software`，强制使用 Qt Quick
+   软件后端，不依赖 D3D11/OpenGL 驱动，界面特效会简化，但老旧显卡、虚拟机、
+   远程桌面或希沃白板可以绕过 GPU 驱动问题显示主窗口。
+
+此外 `opengl32sw.dll` 会被保留用于 OpenGL 软件回退；如果之前安装过绿色版，
+请先彻底退出旧版（含托盘后台进程），再运行安装程序覆盖安装。
+
+### GitHub Actions 云端构建与发布
+
+工作流：`.github/workflows/build-windows.yml`（名称 **Build Windows Installer**）。
+
+1. 打开仓库 **Actions → Build Windows Installer → Run workflow**。
+2. `release_tag` 留空只产出 artifact `QueMusic-windows-installer`（含安装包与 `.sha256`）；
+   填写 `v0.9.2` 之类的 tag 则会把安装包直接挂到该 tag 的 GitHub Release。
+3. 推送 `v*` tag 时也会自动构建并发布；`.github/workflows/release.yml` 的一键发布
+   会复用同一个 Windows 工作流，并把安装包与 `SHA256SUMS.txt` 一起挂到 Release。
+4. 工作流会先运行 `--self-check` 与 `--ipc-self-test`，检查运行目录自包含
+   （`packaging/windows/verify-runtime.ps1`），再用 `test-installer.ps1` 在干净目录
+   静默安装、运行安装目录中的 exe（含 `--software --single-process --ui-smoke`
+   与默认渲染冒烟）、验证卸载。未配置代码签名证书时产物为未签名包，Windows
+   SmartScreen 可能提示“未知发布者”。
+
+### 本地构建安装程序
+
+需要：Qt 6.12.1 `llvm-mingw_64`、LLVM-MinGW 17.0.6、Ninja、CMake、Inno Setup 6、
+静态 zlib（`ZLIB_ROOT`）。本机构建后：
+
+```powershell
+pwsh packaging/windows/build-installer.ps1 -BuildDir build/bin -OutputDir dist
+```
+
+脚本会自动从 `CMakeLists.txt` 读取版本、先执行运行目录自包含校验，再调用 Inno Setup
+生成安装包与 `.sha256`。也可直接用 `ISCC.exe` 指定 `/DBuildDir`、`/DMyAppVersion`、
+`/DOutputDir` 编译 `packaging/windows/QueMusic.iss`。
+
+## 三、macOS 打包（无需 Mac，用 GitHub Actions）
 
 本项目内置了 GitHub Actions 工作流：`.github/workflows/build-macos.yml`。
 
@@ -121,7 +175,7 @@ macOS 用户首次打开若提示"无法验证开发者"：
 > `The configuration 'macos-14-arm64-us-default' is not supported`。
 > 遇到这种报错先查 <https://github.com/actions/runner-images> 当前可用的 YAML 标签，改 matrix 即可。
 
-## 三、Linux AppImage 打包
+## 四、Linux AppImage 打包
 
 在 Linux 上执行：
 
@@ -149,7 +203,7 @@ chmod +x QueMusic-x86_64.AppImage
 > sudo apt install libfuse2   # Debian/Ubuntu
 > ```
 
-## 四、Arch 原生包（Nyarch / Arch）
+## 五、Arch 原生包（Nyarch / Arch）
 
 ### 方式 A：makepkg 本地打包
 
@@ -168,7 +222,7 @@ makepkg -si
 > ⚠️ **注意**：Arch 包使用**系统 Qt 6.12+** 编译，QWindowKit 会针对系统 Qt 重新构建。
 > 如果遇到窗口/兼容问题，请优先使用 AppImage 版本。
 
-## 五、发布前必测项（Wayland / macOS）
+## 六、发布前必测项（Wayland / macOS）
 
 1. **窗口拖拽**：无边框窗口在 KWin Wayland / macOS 下是否能正常拖动
 2. **最小化/最大化/关闭**：QWindowKit 系统按钮是否正常
@@ -178,7 +232,7 @@ makepkg -si
 
 > 💡 macOS 上建议在 **Intel + Apple Silicon** 两种机型各测一遍。
 
-## 六、目录结构
+## 七、目录结构
 
 ```
 .github/workflows/
@@ -189,4 +243,3 @@ packaging/
 ├── PKGBUILD            # Arch 原生包脚本
 └── README.md           # 本说明
 ```
-

@@ -205,7 +205,13 @@ FFmpeg 开发库：
 
 clone 时忘了带子模块就补一句 `git submodule update --init --recursive`。
 
-三平台的安装包在 [Releases](https://github.com/BroNekoX/QueMusic/releases)。打包：Windows 用 `windeployqt`，Linux 跑 `bash packaging/build-linux.sh` 出 AppImage，macOS 用 `just mac-bundle` 出 `.dmg`。
+三平台的安装包在 [Releases](https://github.com/BroNekoX/QueMusic/releases)。Windows 仅发布
+Inno Setup 安装程序 `QueMusic-<版本>-win64-setup.exe`（不再提供绿色压缩包）：
+在 GitHub Actions 中手动运行 **Build Windows Installer**，或本地执行
+`pwsh packaging/windows/build-installer.ps1 -BuildDir build/bin -OutputDir dist`。
+安装后开始菜单提供 **QueMusic（软件渲染）**，等价于 `QueMusic.exe --software`，
+用于老旧显卡、远程桌面、虚拟机或希沃白板。Linux 跑 `bash packaging/build-linux.sh`
+出 AppImage，macOS 用 `just mac-bundle` 出 `.dmg`。
 
 用到的东西：Qt 6.12.1、C++20、QML、FFmpeg、TagLib、SQLite、Crypto++、QWindowKit。Release 开了 LTO 和 PCH，QML 走 `qmlcachegen` 预编译。
 

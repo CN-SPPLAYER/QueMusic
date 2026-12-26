@@ -225,8 +225,8 @@ python3 -m aqt install-qt linux desktop 6.10.3 linux_gcc_64 -O ~/Qt -m qtmultime
 
 | 平台 | 脚本/方式 | 产物 | 关键步骤 | 对应 CI |
 |---|---|---|---|---|
-| Windows | **仓库内无打包脚本**；仅 `build-windows.yml` 上传裸 exe | `build/bin/QueMusic.exe`（artifact `QueMusic-windows-build`） | configure → build → upload；无 windeployqt 收集、无安装器 | `.github/workflows/build-windows.yml` |
-| Windows 安装包 | 文档口径为「windeployqt + Inno Setup（可选）」，`packaging/README.md` 提到 `QueMusic-setup.exe` | `QueMusic-setup.exe` | **仓库内无 `.iss` 脚本**，需本地手工做（未确认） | 无 |
+| Windows | `packaging/windows/build-installer.ps1` + `packaging/windows/QueMusic.iss` | `QueMusic-<版本>-win64-setup.exe` + `.sha256`（artifact `QueMusic-windows-installer`） | CMake 构建时 `windeployqt` 收集运行库/QML → `verify-runtime.ps1` 自包含校验 → Inno Setup 编译 → `test-installer.ps1` 静默安装/冒烟/卸载 | `.github/workflows/build-windows.yml` |
+| Windows 绿色版 | 已移除 | — | 只发布安装程序；旧显卡/希沃白板使用安装后的「QueMusic（软件渲染）」或 `QueMusic.exe --software` | 无 |
 | Linux x86_64 | `packaging/build-linux.sh` | `QueMusic-x86_64.AppImage` | 依赖检查 → aqt 装 Qt 6.10.3（`qtmultimedia qtshadertools qt5compat`）→ 下 linuxdeploy + qt 插件到 `packaging/tools/` → `cmake -B build-linux` 构建 → 组 `AppDir/usr/{bin,lib,plugins,share}`（显式拷 xcb/Wayland 平台插件、xcbglintegrations、egldeviceintegrations、fcitx5 输入法插件）→ `linuxdeploy --appdir --executable build/bin/QueMusic --plugin qt --output appimage`（失败回退 `--appimage-extract-and-run`） | `build-linux.yml`（更详细：裁剪 Qt 插件、依赖补扫、校验门禁） |
 | Linux arm64 | `packaging/build-linux-arm.sh` | `QueMusic-aarch64.AppImage` | 与 x86 脚本一一对应：`linux_gcc_arm64`、`linuxdeploy-aarch64.AppImage`；先做架构自检（必须 aarch64 本机运行） | `build-linux-arm.yml`（`ubuntu-24.04-arm`） |
 | Linux 便携 tar | `packaging/build-linux-tar.sh` | `QueMusic-linux-<arch>.tar.xz`（内含 `bin/`、`_deps/`、`run.sh`、`使用注意事项.txt`） | `-DQUEMUSIC_FFMPEG_USE_QT=ON` 构建 → 拷 `build/bin`+`build/_deps` → 剔除 `CMakeFiles`、`*.o/*.obj/*.a` → 加 `run.sh`/说明 → `patchelf --set-rpath '$ORIGIN'` 逐个规整 → `tar -cJf` | `build-linux-tar.yml` |

@@ -84,7 +84,7 @@
 | `libqrencode` | `api/QCloudMusicApi/3rdparty/libqrencode` | 曾随仓库存在但 CMake 未构建、源码未引用（二维码实际走 `api/qrcode.js`），现已删除 | 不要去找它的调用点 |
 | qmltc | `cmake/qmltc.cmake` | 白名单 19 项里有 4 个文件已删除（`StyleThemes/StyleSettings/OptionsSettings/OptionsShortCuts.qml`），其余 15 个都在 `components/` 子目录 | `QUEMUSIC_ENABLE_QMLTC=ON` **实际永远不会启用**，只会 WARNING 后降级 |
 | `qt_deploy_runtime()` 的 APPLE 分支 | `cmake/qtruntime.cmake` | 只在非 Apple 非 Debug 调用；macOS 部署由 `build-macos.yml` 自己做 | APPLE 分支是死代码 |
-| Windows 打包脚本 | 仓库内 | **没有** Windows 打包脚本，也**没有任何 Inno Setup `.iss` 文件**（`packaging/README` 与 README 提到的 `QueMusic-setup.exe` 属未实现） | 想在本地复现安装包是做不到的 |
+| Windows 打包脚本 | `packaging/windows/` | `QueMusic.iss`、`build-installer.ps1`、`verify-runtime.ps1`、`test-installer.ps1` 已提供；只产出 Inno Setup 安装程序 | 本地与 GitHub Actions 共用同一套打包与冒烟脚本 |
 | Windows 单元测试 | 全仓库 | 无 CTest / QTest / `add_test` | 「跑测试」只有 `tests/smoke-stderr.sh`（12s offscreen 启动冒烟） |
 | 行数口径 | 文档生成过程中出现过 `Get-Content` 统计 | 会漏空行 | 全文已统一为 `ReadAllLines`，见 §9.6 |
 | `Options.exitIndex` 注释 | `components/Options.qml:30` | 注释写「要求主界面切到的页」，实际是**返回层级计数器** | 按注释理解会写出错误逻辑，见第 5 部分 §5.3.4 |
