@@ -81,7 +81,6 @@ set(_qm_remove_paths
     imageformats/qwbmp.dll
 
     # 旧部署残留
-    opengl32sw.dll
     sqldrivers/qsqlmysql.dll
     sqldrivers/qsqloci.dll
     sqldrivers/qsqlodbc.dll

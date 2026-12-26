@@ -7,14 +7,22 @@ function(qt_deploy_runtime target)
         find_program(WINDEPLOYQT_EXECUTABLE windeployqt HINTS "${_qt_bin_dir}")
 
         if(WINDEPLOYQT_EXECUTABLE)
-            # --no-opengl-sw 不部署软件 OpenGL；--no-translations 工程无 QTranslator
+            # 保留软件 OpenGL（opengl32sw.dll）：无 OpenGL 2.0 驱动的老机器/虚拟机/
+            # 远程桌面上，Qt 在 OpenGL 模式（gpuRenderMode=1）会自动回退到它。
+            # --no-translations 工程无 QTranslator
             add_custom_command(TARGET ${target} POST_BUILD
                 COMMAND "${WINDEPLOYQT_EXECUTABLE}"
                         --qmldir "${CMAKE_CURRENT_SOURCE_DIR}"
-                        --no-opengl-sw
                         --no-translations
                         "$<TARGET_FILE:${target}>"
                 COMMENT "[qt_deploy_runtime] Deploying Qt runtime (windeployqt)")
+
+            # windeployqt 会把构建机绝对路径写进 qt.conf 的 QmlImports，换电脑即失效
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}"
+                        "-DQM_DEPLOY_DIR=$<TARGET_FILE_DIR:${target}>"
+                        -P "${CMAKE_SOURCE_DIR}/cmake/fix_qtconf.cmake"
+                COMMENT "[qt_deploy_runtime] Fixing qt.conf QmlImports")
 
             # 裁剪 windeployqt 全量部署里用不到的组件（清单见 cmake/slim_deployment.cmake）
             if(QUEMUSIC_SLIM_RUNTIME)
