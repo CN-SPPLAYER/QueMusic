@@ -554,7 +554,7 @@ bool LxSourceEngine::fetchMusicUrl(const QString &source, const QString &quality
             break;
         }
         if (callBool("__lx_fire_timers")) {
-            pumpEvents(0);
+            pumpEvents(1);
             if (callBool("__lx_done")) {
                 settled = true;
                 break;
@@ -921,7 +921,14 @@ void LxSourceEngine::cancelHttp(quint64 id)
 
 void LxSourceEngine::pumpEvents(int maxMs)
 {
-    QCoreApplication::processEvents(QEventLoop::AllEvents, maxMs);
+    // 在 worker 线程跑一个短的嵌套事件循环：QCoreApplication::processEvents 在非主线程
+    // 不会可靠地驱动 QNetworkAccessManager 的 socket 事件，QEventLoop 会。
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timer.start(qMax(1, maxMs));
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
     pumpHttp();
     drainJobs();
 }
