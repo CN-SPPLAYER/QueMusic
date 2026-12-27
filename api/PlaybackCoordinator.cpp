@@ -289,16 +289,19 @@ void PlaybackCoordinator::failPlay(const QVariantMap &data, const QString &hash,
     QString message;
     if (networkFailed) {
         message = QStringLiteral("网络请求失败，请检查网络后重试");
-    } else if (reason == QLatin1String("vip")) {
-        message = kugouNotLoggedIn
-            ? QStringLiteral("该歌曲需要 VIP，请登录酷狗或启用音源插件")
-            : QStringLiteral("该歌曲需要 VIP，可登录对应平台或启用音源插件");
     } else if (!pluginsEnabled) {
-        message = kugouNotLoggedIn
-            ? QStringLiteral("暂无可用播放地址，请登录酷狗，或在设置→音源插件中启用/导入音源插件")
-            : QStringLiteral("该歌曲受版权限制，请在设置→音源插件中启用或导入音源插件后重试");
+        if (reason == QLatin1String("vip"))
+            message = kugouNotLoggedIn
+                ? QStringLiteral("该歌曲需要 VIP，请登录酷狗，或在设置→音源插件中启用/导入音源插件")
+                : QStringLiteral("该歌曲需要 VIP，可登录对应平台，或在设置→音源插件中启用/导入音源插件");
+        else
+            message = kugouNotLoggedIn
+                ? QStringLiteral("暂无可用播放地址，请登录酷狗，或在设置→音源插件中启用/导入音源插件")
+                : QStringLiteral("该歌曲受版权限制，请在设置→音源插件中启用或导入音源插件后重试");
     } else {
-        message = QStringLiteral("音源插件已启用，但未能获取播放地址");
+        message = reason == QLatin1String("vip")
+            ? QStringLiteral("该歌曲需要 VIP/版权受限，已尝试已启用的音源插件，但仍未获取到播放地址")
+            : QStringLiteral("音源插件已启用，但未能获取播放地址");
         if (!pluginDetail.isEmpty())
             message += QStringLiteral("：") + pluginDetail;
     }

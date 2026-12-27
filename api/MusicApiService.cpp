@@ -1372,7 +1372,8 @@ void MusicApiService::handleResult(const QString &action, const QVariant &data, 
     if (message.contains("error") && message.value("error").toInt() != 0) {
         qWarning() << "[api] 请求失败:" << action
                    << "error:" << message.value("error").toInt()
-                   << "source:" << source;
+                   << "source:" << source
+                   << "message:" << message.value("message").toString();
         const QString text = message.value("message").toString();
         if (!text.isEmpty()) emit warned(text, 2);
     }
