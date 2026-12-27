@@ -19,9 +19,9 @@
 
 #include <cryptopp/aes.h>
 #include <cryptopp/filters.h>
+#include <cryptopp/integer.h>
 #include <cryptopp/modes.h>
-
-#include "util/crypto.h"
+#include <cryptopp/rsa.h>
 
 #include <cstring>
 #include <utility>
@@ -872,12 +872,48 @@ JSValue LxSourceEngine::nativeRsaEncrypt(JSContext *ctx, JSValueConst this_val, 
     if (argc < 2)
         return fail(QStringLiteral("rsa arguments missing"));
     const QByteArray data = lxHexDecode(jsString(ctx, argv[0]));
-    const QString pem = jsString(ctx, argv[1]);
-    const QByteArray encrypted = QCloudMusicApi::Crypto::rsaEncrypt(QString::fromLatin1(data), pem);
-    if (encrypted.isEmpty())
-        return fail(QStringLiteral("RSA encryption failed"));
-    const QByteArray hex = encrypted.toHex();
-    return JS_NewStringLen(ctx, hex.constData(), size_t(hex.size()));
+    QString pem = jsString(ctx, argv[1]);
+    pem.replace(QLatin1String("\\n"), QLatin1String("\n"));
+    pem.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    QStringList lines = pem.split(QLatin1Char('\n'));
+    QString body;
+    for (const QString &line : std::as_const(lines)) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1String("-----")))
+            continue;
+        body += trimmed;
+    }
+    while (body.size() % 4 != 0)
+        body += QLatin1Char('=');
+    const QByteArray der = QByteArray::fromBase64(body.toLatin1());
+    if (der.isEmpty())
+        return fail(QStringLiteral("invalid RSA public key"));
+    try {
+        // 与 LX 桌面端一致：原始 RSA 公钥运算（无填充），明文左侧补零到模长。
+        CryptoPP::StringSource derSource(reinterpret_cast<const CryptoPP::byte *>(der.constData()),
+                                         size_t(der.size()), true);
+        CryptoPP::RSA::PublicKey publicKey;
+        publicKey.Load(derSource);
+        const CryptoPP::Integer modulus = publicKey.GetModulus();
+        const int keySize = int(modulus.ByteCount());
+        if (keySize <= 0)
+            return fail(QStringLiteral("invalid RSA key size"));
+        QByteArray padded(keySize, '\0');
+        const int copyLen = data.size() >= keySize ? keySize : int(data.size());
+        std::memcpy(padded.data() + (keySize - copyLen), data.constData(), size_t(copyLen));
+        const CryptoPP::Integer message(reinterpret_cast<const CryptoPP::byte *>(padded.constData()),
+                                        size_t(padded.size()));
+        const CryptoPP::Integer encrypted = publicKey.ApplyFunction(message);
+        QByteArray out(keySize, '\0');
+        encrypted.Encode(reinterpret_cast<CryptoPP::byte *>(out.data()), size_t(out.size()),
+                         CryptoPP::Integer::UNSIGNED);
+        const QByteArray hex = out.toHex();
+        return JS_NewStringLen(ctx, hex.constData(), size_t(hex.size()));
+    } catch (const CryptoPP::Exception &e) {
+        return fail(QString::fromStdString(e.what()));
+    } catch (const std::exception &e) {
+        return fail(QString::fromStdString(e.what()));
+    }
 }
 
 QString LxSourceEngine::performHttp(const QString &url, const QJsonObject &options)
