@@ -965,7 +965,7 @@ void MusicApiService::refreshSourcePlugins()
         if (enabled && id > 0)
             ids << id;
     }
-    m_playback->setSourcePlugins(ids);
+    m_playback->setSourcePlugins(ids, int(plugins.size()));
     emit sourcePluginsChanged();
 }
 

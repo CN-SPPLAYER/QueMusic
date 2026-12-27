@@ -376,7 +376,8 @@ bool LxSourceEngine::load(const QByteArray &script, const QVariantMap &scriptInf
         return false;
     }
     JS_SetMemoryLimit(m_runtime, 256 * 1024 * 1024);
-    JS_SetMaxStackSize(m_runtime, 2 * 1024 * 1024);
+    // 1MB 与 QuickJS 默认值一致；worker 线程栈已放大到 4MB，留足异常展开余量
+    JS_SetMaxStackSize(m_runtime, 1024 * 1024);
     m_context = JS_NewContext(m_runtime);
     if (!m_context) {
         dispose();

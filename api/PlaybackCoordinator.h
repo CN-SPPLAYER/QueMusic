@@ -30,7 +30,11 @@ public:
     void setDefaultSource(int source) { m_defaultSource = source; }
     void setKugouLoggedIn(bool loggedIn) { m_kugouLoggedIn = loggedIn; }
     void setSoundQuality(int quality) { m_soundQuality = quality; }
-    void setSourcePlugins(const QList<int> &ids) { m_sourcePlugins = ids; }
+    void setSourcePlugins(const QList<int> &ids, int loadedCount = 0)
+    {
+        m_sourcePlugins = ids;
+        m_loadedPlugins = loadedCount;
+    }
 
     // 播放代次：type 0 的 getMusicInfo 发起时调用，用来源 hash 判定过期响应。
     void beginPlay(const QString &hash, int source);
@@ -101,6 +105,7 @@ private:
 
     int m_soundQuality = 2;
     QList<int> m_sourcePlugins;
+    int m_loadedPlugins = 0;
     bool m_chainActive = false;
     bool m_chainLow = false;
     QSet<int> m_chainPending;

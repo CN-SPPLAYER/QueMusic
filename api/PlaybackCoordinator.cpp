@@ -281,7 +281,9 @@ void PlaybackCoordinator::failPlay(const QVariantMap &data, const QString &hash,
     if (networkFailed) {
         message = QStringLiteral("网络请求失败，请检查网络后重试");
     } else if (!pluginsEnabled) {
-        if (reason == QLatin1String("vip"))
+        if (m_loadedPlugins > 0) {
+            message = QStringLiteral("音源插件已加载但未启用，请在设置→音源插件中开启");
+        } else if (reason == QLatin1String("vip"))
             message = kugouNotLoggedIn
                 ? QStringLiteral("该歌曲需要 VIP，请登录酷狗，或在设置→音源插件中启用/导入音源插件")
                 : QStringLiteral("该歌曲需要 VIP，可登录对应平台，或在设置→音源插件中启用/导入音源插件");

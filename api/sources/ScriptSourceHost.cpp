@@ -576,6 +576,9 @@ ScriptSourceHost::ScriptSourceHost(QObject *parent)
             [this](const QString &action, const QVariant &data, int source) {
                 deliver(action, data, source);
             });
+    // QuickJS 的栈上限必须小于线程栈：默认线程栈只有 1MB，脚本死递归时会先触发
+    // 原生栈溢出（C00000FD）而不是 QuickJS 的 RangeError，整个 daemon 直接崩溃。
+    m_thread.setStackSize(4 * 1024 * 1024);
     m_thread.start();
 }
 
