@@ -543,7 +543,6 @@ bool LxSourceEngine::fetchMusicUrl(const QString &source, const QString &quality
     const QString eventJson = QString::fromUtf8(QJsonDocument(event).toJson(QJsonDocument::Compact));
 
     callJson("__lx_dispatch_json", eventJson);
-    qWarning() << "[diag] fetchMusicUrl" << source << quality << "dispatched";
 
     QElapsedTimer timer;
     timer.start();
@@ -565,7 +564,6 @@ bool LxSourceEngine::fetchMusicUrl(const QString &source, const QString &quality
         QThread::msleep(5);
     }
 
-    qWarning() << "[diag] fetchMusicUrl settled" << settled << "elapsed" << timer.elapsed();
     if (!settled) {
         if (message)
             *message = QStringLiteral("落雪音源响应超时");
