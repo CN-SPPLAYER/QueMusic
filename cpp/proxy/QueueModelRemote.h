@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
+//
 // UiClient 侧队列与播放历史远程同步代理：订阅 Daemon 广播并协调乐观本地更新。
 #pragma once
-
-#include "TrackKey.h"
 
 #include <QCborMap>
 #include <QObject>
@@ -12,7 +11,6 @@
 
 #include <deque>
 
-struct QueueTrack;
 class QueueModel;
 class PlaybackHistory;
 
@@ -23,9 +21,9 @@ class QueueModelRemote : public QObject
 public:
     explicit QueueModelRemote(QueueModel *model, QObject *parent = nullptr);
 
-    void noteOptimisticAppend(const TrackKey &key);
-    void noteOptimisticAppendBatch(const QVector<QueueTrack> &tracks);
-    void noteOptimisticInsert(int index, const TrackKey &key);
+    void noteOptimisticAppend(const QString &path);
+    void noteOptimisticAppendBatch(int count, const QString &firstPath, const QString &lastPath);
+    void noteOptimisticInsert(int index, const QString &path);
     void noteOptimisticMove(int from, int to);
     void noteOptimisticRemove(int index, int count);
     void noteOptimisticClear();
@@ -44,8 +42,8 @@ private:
         Type type = Clear;
         int arg1 = 0;
         int arg2 = 0;
-        TrackKey track;
-        QVector<TrackKey> batch;
+        QString path1;
+        QString path2;
     };
 
     void onConnected();

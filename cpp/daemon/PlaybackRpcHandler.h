@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
+//
 // Daemon 侧播放/音频/队列/历史/频谱 RPC 分发与状态广播处理器。
 #pragma once
 
@@ -34,7 +35,7 @@ public:
                                 QObject *parent = nullptr);
     ~PlaybackRpcHandler() override;
 
-    // 主动卸载频谱音频渲染线程并停止节流定时器（在停止/析构 AudioEngine 之前调用）
+    // 主动卸载频谱音频回调并停止节流定时器（在停止/析构 AudioEngine 之前调用）
     void shutdown();
     // 清理全部客户端频谱订阅并卸载共享内存回调
     void resetSpectrumSubscribers();

@@ -30,7 +30,6 @@
 #include <vector>
 
 class AudioEngineRemote;
-class EngineIoDevice;
 class QAudioSink;
 class QTimer;
 
@@ -75,7 +74,7 @@ class AudioEngine : public QObject
 
     Q_PROPERTY(int outputSampleRate READ outputSampleRate WRITE setOutputSampleRate NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(int decodeSampleRate READ decodeSampleRate NOTIFY outputFormatChanged FINAL)
-    Q_PROPERTY(int bufferMs READ bufferMs WRITE setBufferMs NOTIFY outputFormatChanged FINAL)
+    Q_PROPERTY(int periodFrames READ periodFrames WRITE setPeriodFrames NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(QString outputFormatName READ outputFormatName NOTIFY outputFormatChanged FINAL)
     Q_PROPERTY(bool dspEnabled READ dspEnabled WRITE setDspEnabled NOTIFY dspChanged FINAL)
     Q_PROPERTY(bool dspActive READ dspActive NOTIFY dspChanged FINAL)
@@ -170,8 +169,8 @@ public:
     int outputSampleRate() const { return m_outSampleRate.load(std::memory_order_relaxed); }
     void setOutputSampleRate(int rate);
     int decodeSampleRate() const { return m_decodeRate.load(std::memory_order_relaxed); }
-    int bufferMs() const;
-    void setBufferMs(int ms);
+    int periodFrames() const;
+    void setPeriodFrames(int frames);
     QString outputFormatName() const;
     bool dspEnabled() const { return m_eq.masterEnabled; }
     void setDspEnabled(bool on);
@@ -236,8 +235,7 @@ public:
     void playSource(const QUrl &url, const QVariantMap &headers = {}, int fadeInMs = 0);
     // 渐进式下载提示：下次 setSource 消费一次（一次性，不清零会被下一源复用，调用方每源必须显式设置含清零）
     void setStreamingHints(qint64 expectedDurationMs, qint64 expectedTotalBytes,
-                           std::function<bool()> feedingProbe,
-                           std::function<bool()> completeProbe = {});
+                           std::function<bool()> feedingProbe);
     // 切歌占位：静音、进加载态，直到下一次 setSource。源与进度按"还没开始"处理（进度归零、
     // 时长未知），期间 play()/seek() 不会去动上一首。等播放地址、等在线缓存就绪时用
     void beginLoading();
@@ -289,7 +287,6 @@ signals:
 
 private:
     friend class AudioEngineRemote;
-    friend class EngineIoDevice;
 
     struct LocalCore;
 
@@ -387,7 +384,7 @@ private:
     std::atomic<int> m_outSampleFormat{int(QAudioFormat::Float)};
     std::atomic<int> m_decodeRate{48000};
     int m_requestedRate = 0;
-    int m_bufferMs = 0;
+    int m_periodFrames = 0;
     std::atomic<qint64> m_positionMs{0};
 
     EqParams m_eq;

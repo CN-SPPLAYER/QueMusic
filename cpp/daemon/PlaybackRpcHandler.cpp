@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
+//
 #include "PlaybackRpcHandler.h"
 
 #include "QueueModel.h"
@@ -48,7 +49,7 @@ QCborMap historyRowToCbor(const PlaybackHistory *history, int row)
 
 } // namespace
 
-// Daemon 侧共享内存频谱接收器：在实时音频渲染线程中将多声道 PCM 降混为单声道并无锁写入 SpectrumShm
+// Daemon 侧共享内存频谱接收器：在实时音频回调线程中将多声道 PCM 降混为单声道并无锁写入 SpectrumShm
 class ShmSpectrumSink final : public QObject, public AudioSpectrumSink, public AudioSpectrumSource
 {
 public:
@@ -76,7 +77,7 @@ public:
         return m_handle;
     }
 
-    // 音频渲染线程调用：无锁、无内存分配
+    // 音频回调线程调用：无锁、无内存分配
     void pushSamples(const float *interleaved, int frames, int channels, int sampleRate) override
     {
         if (!m_shm || !m_shm->isAttached() || !interleaved || frames <= 0 || channels <= 0)
@@ -136,8 +137,6 @@ PlaybackRpcHandler::PlaybackRpcHandler(Playback *playback,
     if (m_server) {
         connect(m_server, &IpcServer::clientDisconnected,
                 this, &PlaybackRpcHandler::onClientDisconnected);
-        connect(m_server, &IpcServer::clientConnected,
-                this, &PlaybackRpcHandler::syncPositionTimer);
         connect(m_server, &IpcServer::requestReceived,
                 this, &PlaybackRpcHandler::onRequestReceived);
     }
@@ -371,14 +370,12 @@ void PlaybackRpcHandler::sendSnapshots(QLocalSocket *client)
         m_server->sendEvent(client, IpcEvent::AudioSnapshot, m_engine->buildSnapshot());
     if (m_playback)
         m_server->sendEvent(client, IpcEvent::PlaybackSnapshot, m_playback->buildSnapshot());
-    syncPositionTimer();
 }
 
 void PlaybackRpcHandler::onClientDisconnected(QLocalSocket *client)
 {
     if (m_spectrumSubs.remove(client) > 0)
         syncSpectrumSink();
-    syncPositionTimer();
 }
 
 void PlaybackRpcHandler::onRequestReceived(QLocalSocket *client, qint64 id,
@@ -532,6 +529,29 @@ bool PlaybackRpcHandler::handlePlaybackRequest(QLocalSocket *client, qint64 id,
         respondOk(client, id);
         return true;
     }
+    if (method == IpcMethod::PlaybackCoverCacheOp) {
+        CoverHelper *cover = m_playback->coverHelper();
+        if (!cover) {
+            respondError(client, id, QStringLiteral("CoverHelper unavailable"));
+            return true;
+        }
+        const QString op = params.contains(QStringLiteral("op"))
+                               ? params.value(QStringLiteral("op")).toString()
+                               : params.value(QStringLiteral("action")).toString();
+        if (op == QLatin1String("clear") || op == QLatin1String("clearCache")) {
+            cover->clearCache();
+            respondOk(client, id);
+        } else if (op == QLatin1String("prune") || op == QLatin1String("pruneCache")) {
+            cover->pruneCache(int(params.value(QStringLiteral("maxMB")).toInteger(0)));
+            respondOk(client, id);
+        } else if (op == QLatin1String("setCacheDir")) {
+            cover->setCacheDir(params.value(QStringLiteral("path")).toString());
+            respondOk(client, id);
+        } else {
+            respondError(client, id, QStringLiteral("Unknown cover cache op: ") + op);
+        }
+        return true;
+    }
     if (method == IpcMethod::StreamCacheManage) {
         StreamCacheManager *cache = m_playback->streamCacheManager();
         if (!cache) {
@@ -545,7 +565,8 @@ bool PlaybackRpcHandler::handlePlaybackRequest(QLocalSocket *client, qint64 id,
             // 目录扫描脏读无妨，仅用于设置页展示占用
             respondOk(client, id, {{QStringLiteral("usageBytes"), cache->cacheUsageBytes()}});
         } else if (action == QLatin1String("clear")) {
-            respondOk(client, id, {{QStringLiteral("ok"), cache->clearCache()}});
+            cache->clearCache();
+            respondOk(client, id, {{QStringLiteral("ok"), true}});
         } else {
             respondError(client, id, QStringLiteral("Unknown stream cache action: ") + action);
         }
@@ -601,8 +622,8 @@ bool PlaybackRpcHandler::handleAudioRequest(QLocalSocket *client, qint64 id,
         respondOk(client, id);
         return true;
     }
-    if (method == IpcMethod::AudioSetBufferMs) {
-        m_engine->setBufferMs(int(params.value(QStringLiteral("ms")).toInteger(0)));
+    if (method == IpcMethod::AudioSetPeriodFrames) {
+        m_engine->setPeriodFrames(int(params.value(QStringLiteral("frames")).toInteger(0)));
         respondOk(client, id);
         return true;
     }
@@ -830,7 +851,7 @@ void PlaybackRpcHandler::flushPlaybackBroadcast()
 
 void PlaybackRpcHandler::syncPositionTimer()
 {
-    if (m_shutdown || !m_engine || !m_server || m_server->clientCount() == 0) {
+    if (m_shutdown || !m_engine) {
         m_positionTimer.stop();
         return;
     }

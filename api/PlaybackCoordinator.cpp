@@ -49,31 +49,26 @@ QString PlaybackCoordinator::keywordOf(const QString &title, const QString &arti
     return artist.isEmpty() ? title : title + QLatin1Char(' ') + artist;
 }
 
-int PlaybackCoordinator::beginPlay(const QString &hash, int source)
-{
-    invalidate();
-    m_playHash = hash;
-    m_playSource = source;
-    m_playPending = true;
-    return m_playGeneration;
-}
-
-void PlaybackCoordinator::invalidate()
+void PlaybackCoordinator::beginPlay(const QString &hash, int source)
 {
     ++m_playGeneration;
-    m_playHash.clear();
-    m_playSource = -1;
-    m_playPending = false;
-    m_playLyrics = {};
-    m_biliTrack = {};
+    m_playHash = hash;
+    m_playSource = source;
     stopChain();
     m_chainLow = false;
     m_chainTrialUrl.clear();
 }
 
-void PlaybackCoordinator::expectPlaybackLyrics(const QString &hash, int source)
+void PlaybackCoordinator::invalidate()
 {
-    m_playLyrics = {source, hash};
+    ++m_playGeneration;
+    m_playHash = "\x1f";
+    m_playSource = -1;
+}
+
+bool PlaybackCoordinator::isStalePlayResponse(const QString &playHash, int source) const
+{
+    return !playHash.isEmpty() && !m_playHash.isEmpty() && (playHash != m_playHash || source != m_playSource);
 }
 
 void PlaybackCoordinator::handleMusicInfo(const QVariantMap &data, int source)
@@ -83,63 +78,65 @@ void PlaybackCoordinator::handleMusicInfo(const QVariantMap &data, int source)
     const QString playUrl = ApiCommon::firstNonEmpty(data, {"url", "backup_url"});
     const bool fromPlugin = source >= ApiSource::PluginBase;
 
+    if (type == 0 && !fromPlugin && isStalePlayResponse(playHash, source))
+        return;
+
     if (type == 2) {
-        emit playUrlReady(m_qualityCache->baseOf(playHash, source), playUrl,
+        emit playUrlReady(m_qualityCache->baseOf(playHash), playUrl,
                           data.value("songName").toString(),
                           data.value("author_name").toString(),
                           sizedCover(data, 512), durationMsOf(data), source);
         return;
     }
 
-    if (type == 1) {
-        if (playUrl.isEmpty())
-            emit warned(QStringLiteral("无法获取下载地址"), 2);
-        else
-            playResolved(data, source, playHash, type);
-        return;
-    }
-
-    if (type != 0 || !m_playPending || playHash != m_playHash)
-        return;
-    if (fromPlugin && data.value(ApiArg::PlayRequest).toInt() != m_playGeneration)
-        return;
-
-    if (fromPlugin && source != m_playSource) {
-        if (!m_chainActive || !m_chainPending.remove(source))
+    if (fromPlugin) {
+        // 只接受当前播放链的插件响应，丢弃上一首或已结束链的迟到结果，避免串歌/误切。
+        if (!m_chainActive)
             return;
-        if (playUrl.isEmpty()) {
-            const QString error = data.value(QStringLiteral("message")).toString().trimmed();
-            if (!error.isEmpty())
-                m_chainPluginErrors.append(error.left(160));
-            if (m_chainPending.isEmpty())
-                finishChain();
+        if (!playHash.isEmpty() && !m_chainHash.isEmpty() && playHash != m_chainHash)
+            return;
+        m_chainPending.remove(source);
+        const QString pluginError = data.value(QStringLiteral("message")).toString().trimmed();
+        if (!pluginError.isEmpty() && m_chainPluginErrors.size() < 8)
+            m_chainPluginErrors.append(pluginError.left(180));
+        if (!playUrl.isEmpty()) {
+            stopChain();
+        } else if (m_chainActive && m_chainPending.isEmpty()) {
+            finishChain();
+            return;
+        } else {
             return;
         }
+    }
 
-        QVariantMap payload = m_chainData;
+    // 试听片段当作“没有地址”，先让音源插件试；都不行再退回试听
+    const bool trial = type == 0 && ApiCommon::isTrial(data);
+    if (type == 0 && ApiSource::isBuiltin(source) && !m_chainActive && (playUrl.isEmpty() || trial)) {
+        if (m_chainLow) {
+            finishChain();
+            return;
+        }
+        startChain(data, playHash, source);
+        return;
+    }
+    if (playUrl.isEmpty()) {
+        failPlay(data, playHash, source);
+        return;
+    }
+
+    QVariantMap payload = data;
+    int effectiveSource = source;
+    if (fromPlugin) {
+        payload = m_chainData;
         payload.insert("url", playUrl);
         payload.insert("backup_url", playUrl);
+        payload.insert("hash", playHash);
+        payload.insert("type", type);
         payload.remove("errReason");
         payload.remove("error");
-        stopChain();
-        playResolved(payload, m_chainSource, playHash, type);
-        return;
+        effectiveSource = m_chainSource;
     }
-
-    if (source != m_playSource || m_chainActive)
-        return;
-
-    // 试听片段先交给音源查找流程，保留原本的试听回退行为。
-    if (ApiSource::isBuiltin(source) && (playUrl.isEmpty() || ApiCommon::isTrial(data))) {
-        if (m_chainLow)
-            finishChain();
-        else
-            startChain(data, playHash, source);
-    } else if (playUrl.isEmpty()) {
-        failPlay(data, playHash, source);
-    } else {
-        playResolved(data, source, playHash, type);
-    }
+    playResolved(payload, effectiveSource, playHash, type);
 }
 
 void PlaybackCoordinator::playResolved(const QVariantMap &payload, int source,
@@ -148,24 +145,30 @@ void PlaybackCoordinator::playResolved(const QVariantMap &payload, int source,
     const QString playUrl = ApiCommon::firstNonEmpty(payload, {"url", "backup_url"});
     const QString outName = payload.value("songName").toString();
     const QString outAuthor = payload.value("author_name").toString();
-    const QString identityHash = m_qualityCache->baseOf(playHash, source);
+    const QString identityHash = m_qualityCache->baseOf(playHash);
     const double timeLength = payload.value("timeLength").toDouble();
     const int durationSeconds = int(timeLength);
     const int timeMs = int(timeLength * (timeLength < 1000 ? 1000 : 1));
 
+    if (source == ApiSource::Bilibili)
+        m_biliTrack = BiliTrack{playHash, outName, outAuthor, durationSeconds};
+
     if (type == 0) {
-        m_playPending = false;
-        if (source == ApiSource::Bilibili)
-            m_biliTrack = BiliTrack{playHash, outName, outAuthor, durationSeconds};
-        const int generation = m_playGeneration;
-        expectPlaybackLyrics(playHash, source);
         QString solve = payload.value("album_img").toString();
         solve.replace(QLatin1String("{size}"), "128");
         emit urlplay(playUrl, outName, outAuthor, sizedCover(payload, 512), solve, identityHash,
                      source);
 
-        if (generation == m_playGeneration)
-            emit lyricRequested(playHash, timeMs, source);
+        if (m_lyricGenerations.size() > 32) {
+            for (auto it = m_lyricGenerations.begin(); it != m_lyricGenerations.end();) {
+                if (it.value() != m_playGeneration)
+                    it = m_lyricGenerations.erase(it);
+                else
+                    ++it;
+            }
+        }
+        m_lyricGenerations.insert(playHash, m_playGeneration);
+        emit lyricRequested(playHash, timeMs, source);
     } else if (type == 1) {
         QVariantMap meta;
         meta.insert("title", outName);
@@ -176,19 +179,9 @@ void PlaybackCoordinator::playResolved(const QVariantMap &payload, int source,
         meta.insert("url", playUrl);
         meta.insert("fileName", payload.value("fileName").toString());
 
-        const MediaKey key{source, playHash};
-        auto &pending = m_pendingDownloads[key];
-        pending.downloads.append(meta);
-        if (pending.downloads.size() != 1)
-            return;
-
-        const quint64 request = ++m_downloadRequest;
-        pending.request = request;
-        QTimer::singleShot(5000, this, [this, key, request] {
-            const auto it = m_pendingDownloads.constFind(key);
-            if (it != m_pendingDownloads.cend() && it->request == request)
-                finishDownloads(key, {}, {});
-        });
+        if (m_pendingDownloads.size() > 32)
+            m_pendingDownloads.clear();
+        m_pendingDownloads.insert(playHash, meta);
         emit lyricRequested(playHash, timeMs, source);
     }
 }
@@ -228,7 +221,6 @@ void PlaybackCoordinator::startChain(const QVariantMap &data, const QString &has
     const QVariantMap args{{ApiArg::Hash, hash}, {ApiArg::Id, hash}, {ApiArg::Type, 0},
                            {QStringLiteral("platform"), source},
                            {QStringLiteral("quality"), m_soundQuality},
-                           {ApiArg::PlayRequest, m_playGeneration},
                            {QStringLiteral("songName"), data.value(QStringLiteral("songName"))},
                            {QStringLiteral("author_name"), data.value(QStringLiteral("author_name"))},
                            {QStringLiteral("albumName"), data.value(QStringLiteral("album_name"))},
@@ -269,7 +261,6 @@ void PlaybackCoordinator::finishChain()
 void PlaybackCoordinator::failPlay(const QVariantMap &data, const QString &hash, int source)
 {
     stopChain();
-    m_playPending = false;
     m_chainLow = false;
     const bool networkFailed = data.contains("error");
     const QString reason = data.value("errReason").toString();
@@ -284,8 +275,8 @@ void PlaybackCoordinator::failPlay(const QVariantMap &data, const QString &hash,
     }
     pluginDetail.remove(QLatin1Char('\n'));
     pluginDetail.remove(QLatin1Char('\r'));
-    if (pluginDetail.size() > 120)
-        pluginDetail = pluginDetail.left(117) + QStringLiteral("...");
+    if (pluginDetail.size() > 140)
+        pluginDetail = pluginDetail.left(137) + QStringLiteral("...");
     QString message;
     if (networkFailed) {
         message = QStringLiteral("网络请求失败，请检查网络后重试");
@@ -307,55 +298,70 @@ void PlaybackCoordinator::failPlay(const QVariantMap &data, const QString &hash,
     }
     qDebug() << "[api] 无法播放:" << message << "hash:" << hash.left(8)
              << "pluginsEnabled:" << pluginsEnabled << "pluginDetail:" << pluginDetail;
-    emit playFailed(m_qualityCache->baseOf(hash, source), source);
+    emit playFailed(m_qualityCache->baseOf(hash), source);
     emit warned(message, 2);
-}
-
-void PlaybackCoordinator::finishDownloads(const MediaKey &key, const QVariantList &lyrics,
-                                          const QVariantList &translate)
-{
-    const auto pending = m_pendingDownloads.take(key);
-    for (QVariantMap meta : pending.downloads) {
-        meta.insert("lyrics", lyrics);
-        meta.insert("translate", translate);
-        const QString fileName = meta.value("fileName").toString();
-        emit downloadRequested(meta.value("url").toString(), fileName, meta);
-        emit warned(QStringLiteral("已添加下载: ") + fileName, 1);
-    }
 }
 
 void PlaybackCoordinator::handleLyricInfo(const QVariantMap &data, int source)
 {
-    const QString hash = data.value("hash").toString();
-    if (hash.isEmpty())
-        return;
+    const QString lyricHash = data.value("hash").toString();
 
-    const MediaKey key{source, hash};
-    const bool failed = data.contains("error");
-    const QVariantList lyrics = failed ? QVariantList{} : data.value("info").toList();
-    const QVariantList translate = failed ? QVariantList{} : data.value("translate").toList();
-
-    // 一个响应可能同时满足播放、文件搜词和多个下载请求。
-    finishDownloads(key, lyrics, translate);
-    const auto local = m_pendingLocalLyrics.take(key);
-    if (!local.filePath.isEmpty()) {
-        if (lyrics.isEmpty())
-            emit localLyricsFailed(local.filePath);
-        else
-            emit localLyricsReady(local.filePath, lyrics, translate);
+    if (m_lyricGenerations.contains(lyricHash)) {
+        const int generation = m_lyricGenerations.take(lyricHash);
+        if (generation != m_playGeneration) {
+            qDebug() << "[api] 丢弃过期歌词响应 hash:" << lyricHash.left(8);
+            return;
+        }
     }
 
-    if (m_playLyrics != key)
-        return;
-    m_playLyrics = {};
+    const bool failed = data.contains("error");
+    const QVariantList onlineLyrics = data.value("info").toList();
+    const QVariantList translate = data.value("translate").toList();
+
     if (failed) {
         emit warned(QStringLiteral("歌词加载失败，请检查网络后重试"), 0);
-        return;
+        if (!lyricHash.isEmpty()) {
+            const auto it = m_pendingLocalLyrics.find(lyricHash);
+            if (it != m_pendingLocalLyrics.end()) {
+                emit localLyricsFailed(it.value().filePath);
+                m_pendingLocalLyrics.erase(it);
+            }
+        }
+    } else {
+        // B 站视频没有字幕时，回退到默认在线音源按标题搜词。
+        const bool biliNoSubtitle = source == ApiSource::Bilibili && !lyricHash.isEmpty()
+                                    && lyricHash == m_biliTrack.hash;
+        if (biliNoSubtitle && onlineLyrics.isEmpty())
+            findOnlineLyrics(m_biliTrack.title, m_biliTrack.artist, m_biliTrack.duration);
+
+        emit lyricsReady(onlineLyrics.isEmpty() ? placeholderLyrics() : onlineLyrics, translate);
+
+        if (!lyricHash.isEmpty()) {
+            const auto it = m_pendingLocalLyrics.find(lyricHash);
+            if (it != m_pendingLocalLyrics.end()) {
+                const LyricSearch request = it.value();
+                m_pendingLocalLyrics.erase(it);
+                if (onlineLyrics.isEmpty())
+                    emit localLyricsFailed(request.filePath);
+                else
+                    emit localLyricsReady(request.filePath, onlineLyrics, translate);
+            }
+        }
     }
 
-    emit lyricsReady(lyrics.isEmpty() ? placeholderLyrics() : lyrics, translate);
-    if (source == ApiSource::Bilibili && hash == m_biliTrack.hash && lyrics.isEmpty())
-        findOnlineLyrics(m_biliTrack.title, m_biliTrack.artist, m_biliTrack.duration);
+    // 下载任务：歌词可能是空的，但音频地址已经拿到，仍然要入队。
+    if (!lyricHash.isEmpty()) {
+        const auto it = m_pendingDownloads.find(lyricHash);
+        if (it != m_pendingDownloads.end()) {
+            QVariantMap meta = it.value();
+            m_pendingDownloads.erase(it);
+            meta.insert("lyrics", data.value("info"));
+            meta.insert("translate", translate);
+            const QString fileName = meta.value("fileName").toString();
+            emit downloadRequested(meta.value("url").toString(), fileName, meta);
+            emit warned(QStringLiteral("已添加下载: ") + fileName, 1);
+        }
+    }
 }
 
 void PlaybackCoordinator::findLocalLyrics(const QString &filePath, const QString &title,
@@ -396,7 +402,6 @@ void PlaybackCoordinator::findOnlineLyrics(const QString &title, const QString &
     request.duration = duration;
 
     const int source = ApiSource::Kugou; // 历史回退源：酷狗
-    request.playGeneration = m_playGeneration;
     m_onlineLyricSearches.insert(source, request);
     emit searchRequested(ApiAction::SearchLyrics,
                          QVariantMap{{ApiArg::Keyword, keywordOf(request.title, request.artist)},
@@ -419,9 +424,6 @@ void PlaybackCoordinator::handleLyricSearchResult(const QVariant &info, int sour
         m_localLyricSearches.erase(localIt);
     else
         m_onlineLyricSearches.erase(onlineIt);
-
-    if (!localLookup && request.playGeneration != m_playGeneration)
-        return;
 
     if (failed) {
         if (!request.filePath.isEmpty())
@@ -465,9 +467,7 @@ void PlaybackCoordinator::handleLyricSearchResult(const QVariant &info, int sour
     if (!request.filePath.isEmpty()) {
         if (m_pendingLocalLyrics.size() > 32)
             m_pendingLocalLyrics.clear();
-        m_pendingLocalLyrics.insert({source, hash}, request);
-    } else {
-        expectPlaybackLyrics(hash, source);
+        m_pendingLocalLyrics.insert(hash, request);
     }
     emit lyricRequested(hash, request.duration, source);
 }

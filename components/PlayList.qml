@@ -576,7 +576,7 @@ Popup {
                                 return;
                             }
                             // 按 path 重新查下标，避免 delegate 复用后的 index 过期
-                            const at = Options.queue.indexOfTrack(listfile.path, listfile.source)
+                            const at = Options.queue.indexOfPath(listfile.path)
                             const target = at >= 0 ? at : listfile.index
                             Options.queue.playListIndex = target
                             Playback.playIndex(target);

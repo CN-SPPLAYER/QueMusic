@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(QueMusic VERSION 0.9.3 LANGUAGES C CXX)
+project(QueMusic VERSION 0.9.4 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -556,8 +556,8 @@ endif()
 
 # Windows：SMTC 互操作（runtimeobject）与应用身份注册（COM / 注册表）
 if(WIN32)
-    # crypt32：WebDAV 密码用 DPAPI 加密存盘；avrt：音频线程走 MMCSS 调度
-    target_link_libraries(${PROJECT_NAME} PRIVATE runtimeobject ole32 shell32 advapi32 crypt32 avrt)
+    # crypt32：WebDAV 密码用 DPAPI 加密存盘
+    target_link_libraries(${PROJECT_NAME} PRIVATE runtimeobject ole32 shell32 advapi32 crypt32)
 
     # QWindowKit 的 DLL 输出在 _deps 下，需拷到 exe 同目录，否则运行时找不到 QWKCore/QWKQuick
     # （静态库已链进 exe，无需拷贝，见上方 QUEMUSIC_QWK_RUNTIME_COPY）

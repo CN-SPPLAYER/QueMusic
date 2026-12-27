@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
+//
 // UiClient 模式下的 AudioEngine 远端代理：订阅 Daemon 广播事件、本地平滑插值播放进度、
 // 并将音频输出与 DSP/EQ 参数变更经 IPC 转发至 Daemon。
 #pragma once
@@ -32,7 +33,7 @@ public:
     void setDeviceIndex(int index);
     void setFollowSystemDevice(bool on);
     void setOutputSampleRate(int rate);
-    void setBufferMs(int ms);
+    void setPeriodFrames(int frames);
 
     // DSP / EQ 控制指令转发
     void setDspEnabled(bool on);

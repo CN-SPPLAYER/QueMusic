@@ -13,7 +13,7 @@
 #define MyAppName "QueMusic"
 #ifndef MyAppVersion
   // 兜底默认值：GitHub Actions / build-installer.ps1 会用 /DMyAppVersion= 注入 CMakeLists 的真实版本
-  #define MyAppVersion "0.9.3"
+  #define MyAppVersion "0.9.4"
 #endif
 #define MyAppPublisher "BroNekoX"
 #define MyAppURL "https://quemusic.top"

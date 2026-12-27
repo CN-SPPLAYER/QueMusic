@@ -15,7 +15,15 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrlQuery>
+#include <QRandomGenerator>
 
+#include <cryptopp/aes.h>
+#include <cryptopp/filters.h>
+#include <cryptopp/modes.h>
+
+#include "util/crypto.h"
+
+#include <cstring>
 #include <utility>
 
 namespace {
@@ -104,22 +112,189 @@ const char *const kLxPrelude = R"LX(
     if (name === lx.EVENT_NAMES.inited) initedData = data;
     return Promise.resolve();
   };
-  lx.utils = {
-    crypto: {
-      md5: function (str) { return __lx_md5(String(str)); }
+  var cancelledIds = Object.create(null);
+  function lxThrowIfError(text) {
+    if (typeof text === 'string' && text.charAt(0) === '!') throw new Error(text.slice(1));
+    return text;
+  }
+  function lxHexOf(u8) {
+    var out = '';
+    for (var i = 0; i < u8.length; i++) {
+      var h = (u8[i] & 0xff).toString(16);
+      out += h.length === 1 ? '0' + h : h;
     }
+    return out;
+  }
+  function lxBytesFromHex(hex) {
+    var text = String(hex || '');
+    var n = text.length >> 1;
+    var out = new LxBuffer(n);
+    for (var i = 0; i < n; i++) out[i] = parseInt(text.slice(i * 2, i * 2 + 2), 16) || 0;
+    return out;
+  }
+  var lxBufProto = Object.create(Uint8Array.prototype);
+  lxBufProto.toString = function (encoding, start, end) {
+    if (start !== undefined || end !== undefined) {
+      var view = Uint8Array.prototype.subarray.call(this, start || 0, end === undefined ? this.length : end);
+      return __lx_buf_to_string(lxHexOf(view), encoding ? String(encoding) : 'utf8');
+    }
+    return __lx_buf_to_string(lxHexOf(this), encoding ? String(encoding) : 'utf8');
+  };
+  lxBufProto.slice = function (start, end) {
+    return lxBytesFromHex(lxHexOf(Uint8Array.prototype.subarray.call(this, start, end)));
+  };
+  lxBufProto.subarray = function (start, end) {
+    return lxBytesFromHex(lxHexOf(Uint8Array.prototype.subarray.call(this, start, end)));
+  };
+  lxBufProto.copy = function (target, targetStart, sourceStart, sourceEnd) {
+    var ts = targetStart || 0;
+    var ss = sourceStart || 0;
+    var se = sourceEnd === undefined ? this.length : sourceEnd;
+    var count = Math.min(se - ss, target.length - ts, this.length - ss);
+    for (var i = 0; i < count; i++) target[ts + i] = this[ss + i];
+    return count;
+  };
+  lxBufProto.equals = function (other) {
+    if (!other || other.length !== this.length) return false;
+    for (var i = 0; i < this.length; i++) if (this[i] !== other[i]) return false;
+    return true;
+  };
+  lxBufProto.compare = function (other) {
+    var len = Math.min(this.length, other.length);
+    for (var i = 0; i < len; i++) {
+      if (this[i] !== other[i]) return this[i] < other[i] ? -1 : 1;
+    }
+    if (this.length === other.length) return 0;
+    return this.length < other.length ? -1 : 1;
+  };
+  lxBufProto.toJSON = function () { return { type: 'Buffer', data: Array.prototype.slice.call(this) }; };
+  function lxMakeBuffer(size) {
+    var buf = new Uint8Array(size);
+    Object.setPrototypeOf(buf, lxBufProto);
+    return buf;
+  }
+  function LxBuffer(value) {
+    if (typeof value === 'number') return lxMakeBuffer(value | 0);
+    if (value instanceof Uint8Array) return lxBytesFromHex(lxHexOf(value));
+    if (typeof value === 'string') return LxBuffer.from(value, 'utf8');
+    if (value instanceof ArrayBuffer) return lxBytesFromHex(lxHexOf(new Uint8Array(value)));
+    if (Array.isArray(value)) return LxBuffer.from(value);
+    return lxMakeBuffer(0);
+  }
+  LxBuffer.prototype = lxBufProto;
+  LxBuffer.alloc = function (size, fill) {
+    var out = lxMakeBuffer(Number(size) | 0);
+    if (fill !== undefined) out.fill(fill);
+    return out;
+  };
+  LxBuffer.allocUnsafe = function (size) { return lxMakeBuffer(Number(size) | 0); };
+  LxBuffer.isBuffer = function (value) { return value instanceof Uint8Array; };
+  LxBuffer.byteLength = function (value, encoding) {
+    if (typeof value === 'string') return LxBuffer.from(value, encoding).length;
+    return value && value.length ? value.length : 0;
+  };
+  LxBuffer.from = function (value, encoding) {
+    if (value instanceof Uint8Array) return lxBytesFromHex(lxHexOf(value));
+    if (value instanceof ArrayBuffer) return lxBytesFromHex(lxHexOf(new Uint8Array(value)));
+    if (Array.isArray(value)) {
+      var arr = lxMakeBuffer(value.length);
+      for (var i = 0; i < value.length; i++) arr[i] = value[i] & 0xff;
+      return arr;
+    }
+    if (typeof value === 'string') {
+      var hex = lxThrowIfError(__lx_buf_from(value, encoding ? String(encoding) : 'utf8'));
+      return lxBytesFromHex(hex);
+    }
+    if (value && typeof value === 'object' && value.type === 'Buffer' && Array.isArray(value.data))
+      return LxBuffer.from(value.data);
+    if (typeof value === 'number') return lxMakeBuffer(value | 0);
+    return lxMakeBuffer(0);
+  };
+  LxBuffer.concat = function (list, totalLength) {
+    list = list || [];
+    var size = Number(totalLength) || 0;
+    if (!size) for (var i = 0; i < list.length; i++) size += list[i].length || 0;
+    var out = lxMakeBuffer(size);
+    var off = 0;
+    for (var j = 0; j < list.length && off < size; j++) {
+      var part = list[j];
+      var take = Math.min(part.length || 0, size - off);
+      for (var k = 0; k < take; k++) out[off + k] = part[k];
+      off += take;
+    }
+    return out;
+  };
+  function lxBytesOf(value) {
+    if (value instanceof Uint8Array) return value;
+    if (typeof value === 'string') return LxBuffer.from(value, 'utf8');
+    if (value instanceof ArrayBuffer) return LxBuffer.from(new Uint8Array(value));
+    if (Array.isArray(value)) return LxBuffer.from(value);
+    if (value && value.type === 'Buffer' && Array.isArray(value.data)) return LxBuffer.from(value.data);
+    if (value && typeof value === 'object' && typeof value.length === 'number') return LxBuffer.from(value);
+    if (value === undefined || value === null) return new LxBuffer(0);
+    return LxBuffer.from(String(value), 'utf8');
+  }
+  function lxHash(algo, data) {
+    return lxThrowIfError(__lx_hash(algo, lxHexOf(lxBytesOf(data))));
+  }
+  function lxAes(encrypt, data, mode, key, iv) {
+    var ivBuf = (iv === undefined || iv === null || iv === '') ? new LxBuffer(0) : lxBytesOf(iv);
+    var out = lxThrowIfError(__lx_aes(encrypt, lxHexOf(lxBytesOf(data)), String(mode || 'ecb'),
+      lxHexOf(lxBytesOf(key)), lxHexOf(ivBuf)));
+    return lxBytesFromHex(out);
+  }
+  lx.utils = {
+    buffer: {
+      from: function (value, encoding) { return LxBuffer.from(value, encoding); },
+      bufToString: function (buf, encoding) { return LxBuffer.from(buf).toString(encoding || 'utf8'); }
+    },
+    crypto: {
+      md5: function (data) { return lxHash('md5', data); },
+      sha1: function (data) { return lxHash('sha1', data); },
+      sha256: function (data) { return lxHash('sha256', data); },
+      sha512: function (data) { return lxHash('sha512', data); },
+      randomBytes: function (size) { return lxBytesFromHex(__lx_random_bytes(Number(size) || 0)); },
+      aesEncrypt: function (data, mode, key, iv) { return lxAes(true, data, mode, key, iv); },
+      aesDecrypt: function (data, mode, key, iv) { return lxAes(false, data, mode, key, iv); },
+      rsaEncrypt: function (data, key) {
+        var out = lxThrowIfError(__lx_rsa_encrypt(lxHexOf(lxBytesOf(data)), String(key)));
+        return lxBytesFromHex(out);
+      }
+    }
+  };
+  globalThis.Buffer = LxBuffer;
+  globalThis.btoa = function (value) { return LxBuffer.from(String(value), 'binary').toString('base64'); };
+  globalThis.atob = function (value) { return LxBuffer.from(String(value), 'base64').toString('binary'); };
+  globalThis.TextEncoder = function TextEncoder() {};
+  globalThis.TextEncoder.prototype.encoding = 'utf-8';
+  globalThis.TextEncoder.prototype.encode = function (text) { return LxBuffer.from(String(text), 'utf8'); };
+  globalThis.TextDecoder = function TextDecoder(encoding) { this.encoding = encoding || 'utf-8'; };
+  globalThis.TextDecoder.prototype.decode = function (input) {
+    if (!input) return '';
+    var view = input instanceof ArrayBuffer ? new Uint8Array(input) : input;
+    return LxBuffer.from(view).toString(this.encoding);
   };
   globalThis.lx = lx;
   globalThis.setTimeout = function (fn, ms) {
     var id = timerSeq++;
-    timers.push({ id: id, fn: fn, at: Date.now() + (Number(ms) || 0) });
+    timers.push({ id: id, fn: fn, at: Date.now() + (Number(ms) || 0), interval: 0 });
+    return id;
+  };
+  globalThis.setInterval = function (fn, ms) {
+    var id = timerSeq++;
+    var delay = Math.max(1, Number(ms) || 1);
+    timers.push({ id: id, fn: fn, at: Date.now() + delay, interval: delay });
     return id;
   };
   globalThis.clearTimeout = function (id) {
+    cancelledIds[id] = true;
     for (var i = 0; i < timers.length; i++) {
-      if (timers[i].id === id) { timers.splice(i, 1); break; }
+      if (timers[i].id === id) { timers[i].cancelled = true; timers.splice(i, 1); break; }
     }
   };
+  globalThis.clearInterval = globalThis.clearTimeout;
+  globalThis.setImmediate = function (fn) { return globalThis.setTimeout(fn, 0); };
+  globalThis.clearImmediate = globalThis.clearTimeout;
   globalThis.console = { log: function () {}, info: function () {}, warn: function () {}, error: function () {}, debug: function () {} };
   globalThis.__lx_state_json = function () {
     return JSON.stringify({ inited: initedData, hasRequestHandler: typeof requestHandler === 'function' });
@@ -151,7 +326,13 @@ const char *const kLxPrelude = R"LX(
     }
     timers = rest;
     for (var j = 0; j < due.length; j++) {
-      try { if (typeof due[j].fn === 'function') due[j].fn(); } catch (e) { __lx_log('timer error: ' + errText(e)); }
+      var timer = due[j];
+      if (cancelledIds[timer.id]) continue;
+      try { if (typeof timer.fn === 'function') timer.fn(); } catch (e) { __lx_log('timer error: ' + errText(e)); }
+      if (timer.interval > 0 && !timer.cancelled && !cancelledIds[timer.id]) {
+        timer.at = Date.now() + timer.interval;
+        timers.push(timer);
+      }
     }
     return due.length > 0;
   };
@@ -212,6 +393,12 @@ bool LxSourceEngine::load(const QByteArray &script, const QVariantMap &scriptInf
     install("__lx_http", nativeHttp, 2);
     install("__lx_md5", nativeMd5, 1);
     install("__lx_log", nativeLog, 1);
+    install("__lx_hash", nativeHash, 2);
+    install("__lx_random_bytes", nativeRandomBytes, 1);
+    install("__lx_aes", nativeAes, 5);
+    install("__lx_rsa_encrypt", nativeRsaEncrypt, 2);
+    install("__lx_buf_from", nativeBufFrom, 2);
+    install("__lx_buf_to_string", nativeBufToString, 2);
     const QByteArray infoJson = QJsonDocument(QJsonObject::fromVariantMap(scriptInfo)).toJson(QJsonDocument::Compact);
     JS_SetPropertyStr(m_context, global, "__lx_scriptInfo",
                       JS_NewStringLen(m_context, infoJson.constData(), size_t(infoJson.size())));
@@ -480,6 +667,217 @@ JSValue LxSourceEngine::nativeLog(JSContext *ctx, JSValueConst this_val, int arg
         parts << jsString(ctx, argv[i]);
     qWarning() << "[lx-source]" << parts.join(QLatin1Char(' '));
     return JS_UNDEFINED;
+}
+
+namespace {
+
+QByteArray lxHexDecode(const QString &hex)
+{
+    const QByteArray text = hex.trimmed().toLatin1();
+    if (text.size() % 2 != 0)
+        return {};
+    return QByteArray::fromHex(text);
+}
+
+QByteArray lxRandomBytes(int count)
+{
+    QByteArray out(qBound(0, count, 4096), Qt::Uninitialized);
+    for (int i = 0; i < out.size(); i += 4) {
+        const quint32 value = QRandomGenerator::global()->generate();
+        for (int j = 0; j < 4 && i + j < out.size(); ++j)
+            out[i + j] = char((value >> (j * 8)) & 0xFF);
+    }
+    return out;
+}
+
+bool lxAesTransform(bool encrypt, const QByteArray &data, const QString &mode,
+                    const QByteArray &key, const QByteArray &iv, QByteArray *output, QString *error)
+{
+    if (key.size() != 16 && key.size() != 24 && key.size() != 32) {
+        if (error) *error = QStringLiteral("AES key must be 16, 24 or 32 bytes");
+        return false;
+    }
+    const QString m = mode.toLower();
+    const bool useEcb = m.contains(QLatin1String("ecb"));
+    const bool useCbc = m.contains(QLatin1String("cbc"));
+    if (!useEcb && !useCbc) {
+        if (error) *error = QStringLiteral("unsupported AES mode: ") + mode;
+        return false;
+    }
+    std::string result;
+    try {
+        if (useEcb) {
+            if (encrypt) {
+                CryptoPP::ECB_Mode<CryptoPP::AES>::Encryption enc;
+                enc.SetKey(reinterpret_cast<const CryptoPP::byte *>(key.constData()), size_t(key.size()));
+                CryptoPP::StringSource(reinterpret_cast<const CryptoPP::byte *>(data.constData()),
+                                       size_t(data.size()), true,
+                                       new CryptoPP::StreamTransformationFilter(
+                                           enc, new CryptoPP::StringSink(result)));
+            } else {
+                CryptoPP::ECB_Mode<CryptoPP::AES>::Decryption dec;
+                dec.SetKey(reinterpret_cast<const CryptoPP::byte *>(key.constData()), size_t(key.size()));
+                CryptoPP::StringSource(reinterpret_cast<const CryptoPP::byte *>(data.constData()),
+                                       size_t(data.size()), true,
+                                       new CryptoPP::StreamTransformationFilter(
+                                           dec, new CryptoPP::StringSink(result)));
+            }
+        } else {
+            CryptoPP::byte ivBuf[CryptoPP::AES::BLOCKSIZE] = {};
+            if (!iv.isEmpty())
+                std::memcpy(ivBuf, iv.constData(),
+                            size_t(qMin<qsizetype>(iv.size(), qsizetype(sizeof(ivBuf)))));
+            if (encrypt) {
+                CryptoPP::CBC_Mode<CryptoPP::AES>::Encryption enc;
+                enc.SetKeyWithIV(reinterpret_cast<const CryptoPP::byte *>(key.constData()), size_t(key.size()), ivBuf);
+                CryptoPP::StringSource(reinterpret_cast<const CryptoPP::byte *>(data.constData()),
+                                       size_t(data.size()), true,
+                                       new CryptoPP::StreamTransformationFilter(
+                                           enc, new CryptoPP::StringSink(result)));
+            } else {
+                CryptoPP::CBC_Mode<CryptoPP::AES>::Decryption dec;
+                dec.SetKeyWithIV(reinterpret_cast<const CryptoPP::byte *>(key.constData()), size_t(key.size()), ivBuf);
+                CryptoPP::StringSource(reinterpret_cast<const CryptoPP::byte *>(data.constData()),
+                                       size_t(data.size()), true,
+                                       new CryptoPP::StreamTransformationFilter(
+                                           dec, new CryptoPP::StringSink(result)));
+            }
+        }
+    } catch (const CryptoPP::Exception &e) {
+        if (error) *error = QString::fromStdString(e.what());
+        return false;
+    }
+    *output = QByteArray(result.data(), int(result.size()));
+    return true;
+}
+
+} // namespace
+
+JSValue LxSourceEngine::nativeBufFrom(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    Q_UNUSED(this_val)
+    if (argc < 1)
+        return JS_NewString(ctx, "");
+    const QString text = jsString(ctx, argv[0]);
+    const QString encoding = argc > 1 ? jsString(ctx, argv[1]).trimmed().toLower() : QStringLiteral("utf8");
+    QByteArray bytes;
+    if (encoding.isEmpty() || encoding == QLatin1String("utf8") || encoding == QLatin1String("utf-8"))
+        bytes = text.toUtf8();
+    else if (encoding == QLatin1String("base64") || encoding == QLatin1String("base64url")) {
+        QByteArray b64 = text.toLatin1();
+        if (encoding == QLatin1String("base64url")) {
+            b64.replace('-', '+');
+            b64.replace('_', '/');
+        }
+        bytes = QByteArray::fromBase64(b64);
+    } else if (encoding == QLatin1String("hex"))
+        bytes = QByteArray::fromHex(text.toLatin1());
+    else if (encoding == QLatin1String("binary") || encoding == QLatin1String("latin1")
+             || encoding == QLatin1String("ascii")) {
+        bytes.reserve(text.size());
+        for (const QChar ch : text)
+            bytes.append(char(ch.unicode() & 0xFF));
+    } else {
+        bytes = text.toUtf8();
+    }
+    const QByteArray hex = bytes.toHex();
+    return JS_NewStringLen(ctx, hex.constData(), size_t(hex.size()));
+}
+
+JSValue LxSourceEngine::nativeBufToString(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    Q_UNUSED(this_val)
+    if (argc < 1)
+        return JS_NewString(ctx, "");
+    const QByteArray bytes = lxHexDecode(jsString(ctx, argv[0]));
+    const QString encoding = argc > 1 ? jsString(ctx, argv[1]).trimmed().toLower() : QStringLiteral("utf8");
+    QByteArray out;
+    if (encoding.isEmpty() || encoding == QLatin1String("utf8") || encoding == QLatin1String("utf-8"))
+        out = bytes;
+    else if (encoding == QLatin1String("hex"))
+        out = bytes.toHex();
+    else if (encoding == QLatin1String("base64"))
+        out = bytes.toBase64();
+    else if (encoding == QLatin1String("base64url")) {
+        out = bytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    } else if (encoding == QLatin1String("binary") || encoding == QLatin1String("latin1")
+               || encoding == QLatin1String("ascii")) {
+        const QString latin = QString::fromLatin1(bytes);
+        const QByteArray utf8 = latin.toUtf8();
+        return JS_NewStringLen(ctx, utf8.constData(), size_t(utf8.size()));
+    } else {
+        out = bytes;
+    }
+    const QString result = QString::fromUtf8(out);
+    const QByteArray utf8 = result.toUtf8();
+    return JS_NewStringLen(ctx, utf8.constData(), size_t(utf8.size()));
+}
+
+JSValue LxSourceEngine::nativeHash(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    Q_UNUSED(this_val)
+    if (argc < 2)
+        return JS_NewString(ctx, "");
+    const QString algo = jsString(ctx, argv[0]).trimmed().toLower();
+    const QByteArray data = lxHexDecode(jsString(ctx, argv[1]));
+    QCryptographicHash::Algorithm method = QCryptographicHash::Md5;
+    if (algo == QLatin1String("sha1")) method = QCryptographicHash::Sha1;
+    else if (algo == QLatin1String("sha256")) method = QCryptographicHash::Sha256;
+    else if (algo == QLatin1String("sha512")) method = QCryptographicHash::Sha512;
+    else if (algo != QLatin1String("md5")) {
+        const QByteArray err = (QStringLiteral("!unsupported hash: ") + algo).toUtf8();
+        return JS_NewStringLen(ctx, err.constData(), size_t(err.size()));
+    }
+    const QByteArray digest = QCryptographicHash::hash(data, method).toHex();
+    return JS_NewStringLen(ctx, digest.constData(), size_t(digest.size()));
+}
+
+JSValue LxSourceEngine::nativeRandomBytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    Q_UNUSED(this_val)
+    int count = 16;
+    if (argc > 0)
+        JS_ToInt32(ctx, &count, argv[0]);
+    const QByteArray bytes = lxRandomBytes(count).toHex();
+    return JS_NewStringLen(ctx, bytes.constData(), size_t(bytes.size()));
+}
+
+JSValue LxSourceEngine::nativeAes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    Q_UNUSED(this_val)
+    if (argc < 5)
+        return JS_NewString(ctx, "!aes arguments missing");
+    const bool encrypt = JS_ToBool(ctx, argv[0]) > 0;
+    const QByteArray data = lxHexDecode(jsString(ctx, argv[1]));
+    const QString mode = jsString(ctx, argv[2]);
+    const QByteArray key = lxHexDecode(jsString(ctx, argv[3]));
+    const QByteArray iv = lxHexDecode(jsString(ctx, argv[4]));
+    QByteArray output;
+    QString error;
+    if (!lxAesTransform(encrypt, data, mode, key, iv, &output, &error)) {
+        const QByteArray msg = (QStringLiteral("!") + error).toUtf8();
+        return JS_NewStringLen(ctx, msg.constData(), size_t(msg.size()));
+    }
+    const QByteArray hex = output.toHex();
+    return JS_NewStringLen(ctx, hex.constData(), size_t(hex.size()));
+}
+
+JSValue LxSourceEngine::nativeRsaEncrypt(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    Q_UNUSED(this_val)
+    auto fail = [ctx](const QString &message) {
+        const QByteArray msg = (QStringLiteral("!") + message).toUtf8();
+        return JS_NewStringLen(ctx, msg.constData(), size_t(msg.size()));
+    };
+    if (argc < 2)
+        return fail(QStringLiteral("rsa arguments missing"));
+    const QByteArray data = lxHexDecode(jsString(ctx, argv[0]));
+    const QString pem = jsString(ctx, argv[1]);
+    const QByteArray encrypted = QCloudMusicApi::Crypto::rsaEncrypt(QString::fromLatin1(data), pem);
+    if (encrypted.isEmpty())
+        return fail(QStringLiteral("RSA encryption failed"));
+    const QByteArray hex = encrypted.toHex();
+    return JS_NewStringLen(ctx, hex.constData(), size_t(hex.size()));
 }
 
 QString LxSourceEngine::performHttp(const QString &url, const QJsonObject &options)

@@ -162,9 +162,8 @@ void LogManager::writeLine(int level, const QString &category, const QString &me
 
     m_file.write(line.toUtf8());
     m_file.write("\n");
-    // 只有警告及以上立即刷盘：其余交给 QFile 缓冲，避免每条日志一次 I/O
-    if (level >= Level::Warning)
-        m_file.flush();
+    // 每条日志立即刷盘：daemon 崩溃时也能保留最后阶段，便于定位闪退
+    m_file.flush();
 
     m_recentLines.append(line);
     constexpr int kMaxPreviewLines = 500;

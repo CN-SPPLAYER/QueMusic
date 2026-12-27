@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
+//
 // FFmpeg 解码器：解封装 + 解码 + 重采样，统一输出 float32 交错 PCM
 #pragma once
 
@@ -52,14 +53,16 @@ public:
 
     const Meta &meta() const { return m_meta; }
 
-    // 渐进式下载提示（open 前设置）：feedingProbe=true 表示文件还在增长，自定义 AVIO 在
-    // 文件尾等数据，不把当前尾当 EOF；探针为 false 后才 EOF。未设置走内置协议栈。
+    // 渐进式下载（仍在增长的 .part 文件）支持：以下由调用方在每次 open() 之前按需设置，close() 不清理。
+    //
+    // 供数探针：返回 true 表示文件还会继续增长。设置后 open() 走自定义 AVIO：读到当前文件尾时
+    // 在 IO 回调里阻塞等数据，而不是把 EOF 报给 FFmpeg（解封装器一旦看到 EOF 会 flush 解析器、
+    // 产出截断帧，上层还会把它误判成"播完"）。探针返回 false 后读到文件尾才是真 EOF。
+    // 未设置时走 FFmpeg 自带的协议栈，行为与普通文件/网络源完全一致。
     void setFeedingProbe(std::function<bool()> probe);
     bool hasFeedingProbe() const { return static_cast<bool>(m_feedingProbe); }
     // 等数据超过阈值（约 300ms）时回调 true，数据恢复后回调 false（解码线程调用，仅在状态翻转时触发）
     void setStallCallback(std::function<void(bool)> onStall);
-    // 供数结束后才可能自然 EOF：探针变 false 但 complete 探针也为 false 时按读流错误处理
-    void setFeedCompleteProbe(std::function<bool()> probe);
     // 外部已知时长（毫秒）；>0 时 open() 后用其覆盖 meta.durationMs
     void setExpectedDurationMs(qint64 ms);
     // 外部已知文件总字节数。仅在"时长本来就是按文件大小估出来"的情况下按比例放大
@@ -71,14 +74,9 @@ public:
     void setTargetFormat(int sampleRate, int channels);
     int targetSampleRate() const { return m_outRate; }
 
-    // 返回写入的帧数；0 = 需看 atEnd() 是否真播完；-1 = 出错
+    // 返回写入的帧数；0 = EOF；-1 = 出错
     int readFrames(float *out, int frames);
     bool seekTo(qint64 ms);
-    bool atEnd() const
-    {
-        return m_eof && m_naturalEnd && m_error == 0
-               && !m_abort.load(std::memory_order_relaxed);
-    }
 
     void abort();
     void clearAbort();
@@ -111,13 +109,11 @@ private:
     double m_lastPtsMs = 0.0;
     double m_skipUntilMs = 0.0;
     bool m_eof = false;
-    bool m_naturalEnd = false;   // 仅 av_read_frame 明确 AVERROR_EOF 时置真（abort 不算）
     int m_error = 0;   // 最近一次解码/读流错误码；readFrames() 用它区分自然 EOF 与中断
     std::atomic<bool> m_abort{false};
     Meta m_meta;
 
     std::function<bool()> m_feedingProbe;            // 供数探针：空 = 普通源
-    std::function<bool()> m_feedCompleteProbe;       // 供数已完成（isFeeding 为 false 时判 EOF / 错误）
     std::function<void(bool)> m_stallCallback;      // 等数据状态翻转通知
     qint64 m_expectedDurationMs = 0;                // 外部已知时长（毫秒），>0 时 open() 覆盖 meta
     qint64 m_expectedTotalBytes = 0;                // 外部已知总字节数，按文件大小估时长的格式据此缩放

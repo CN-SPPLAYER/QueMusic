@@ -13,7 +13,6 @@
 #include <QTimer>
 #include <QVariant>
 #include <QUrl>
-#include "SearchRequests.h"
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtQmlIntegration/qqmlintegration.h>
@@ -217,8 +216,6 @@ public:
     Q_INVOKABLE void revealSourcePlugins();
     // 在系统文件管理器中打开本地目录；文件则打开其所在目录。接受绝对路径或 file:/// URL
     Q_INVOKABLE void revealInFileManager(const QString &path);
-    Q_INVOKABLE QString localFilePath(const QUrl &url) const { return url.toLocalFile(); }
-    Q_INVOKABLE QUrl localFileUrl(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_INVOKABLE void getMusicInfoAtQuality(const QString &hash, int type, int source,
                                            int quality);
     Q_INVOKABLE void prefetchMusicInfo(const QString &hash, int source = -1);
@@ -303,12 +300,7 @@ private slots:
 
 private:
     int resolveSource(int source) const;
-    void search(const QString &action, const QVariantMap &args, int source);
-    void dispatchSearch(const SearchRequests::Request &request);
-    SearchRequests m_searchRequests;
     void send(const QString &action, const QVariantMap &args, int source, bool tracked = true);
-    void requestMusicInfoAtQuality(const QString &hash, int type, int source, int quality,
-                                   bool retry);
     void sendResolved(const QString &action, const QVariantMap &args, int resolvedSource,
                       bool tracked);
     void refreshCredentials();

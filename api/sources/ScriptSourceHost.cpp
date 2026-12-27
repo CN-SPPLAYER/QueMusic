@@ -198,7 +198,6 @@ QVariantMap shapeMusicInfo(QVariantMap detail, const QVariantMap &args)
         detail.insert("backup_url", url);
     detail.insert("hash", args.value(ApiArg::Hash));
     detail.insert("type", args.value(ApiArg::Type));
-    detail.insert(ApiArg::PlayRequest, args.value(ApiArg::PlayRequest));
     if (url.isEmpty())
         detail.insert("url_unavailable", true);
     return detail;
@@ -457,28 +456,33 @@ void ScriptSourceWorker::drain()
 
 void ScriptSourceWorker::callNow(int source, const QString &action, const QVariantMap &args)
 {
-    auto fail = [&](int code, const QString &message) {
-        const QVariantMap error{{"error", code}, {"message", message}};
-        emit result(action, action == ApiAction::MusicInfo ? shapeMusicInfo(error, args) : error,
-                    source);
-    };
-
     Entry *entry = find(source);
     if (!entry) {
-        fail(-1, QStringLiteral("plugin not found"));
+        emit result(action, QVariantMap{
+            {"error", -1},
+            {"message", "plugin not found"}
+        }, source);
         return;
     }
 
     if (entry->lx) {
         if (action != ApiAction::MusicInfo) {
-            fail(-3, QStringLiteral("落雪音源仅支持获取播放地址"));
+            emit result(action, QVariantMap{
+                {QStringLiteral("error"), -3},
+                {QStringLiteral("message"), QStringLiteral("落雪音源仅支持获取播放地址")}
+            }, source);
             return;
         }
         const QString hash = args.value(ApiArg::Hash).toString();
         const QVariant platform = args.value(QStringLiteral("platform"));
         const QString lxSource = lxSourceForPlatform(platform.isValid() ? platform.toInt() : -1);
         if (lxSource.isEmpty() || !entry->lx->hasSource(lxSource)) {
-            fail(-2, QStringLiteral("落雪音源不支持该平台"));
+            emit result(action, QVariantMap{
+                {QStringLiteral("error"), -2},
+                {QStringLiteral("message"), QStringLiteral("落雪音源不支持该平台")},
+                {ApiArg::Hash, hash},
+                {ApiArg::Type, args.value(ApiArg::Type)}
+            }, source);
             return;
         }
         const QVariant qualityValue = args.value(QStringLiteral("quality"));
@@ -511,7 +515,14 @@ void ScriptSourceWorker::callNow(int source, const QString &action, const QVaria
             const QVariantMap raw{{QStringLiteral("url"), url}, {QStringLiteral("backup_url"), url}};
             emit result(action, shapeResult(action, raw, source, args), source);
         } else {
-            fail(-2, message.isEmpty() ? QStringLiteral("落雪音源获取播放地址失败") : message);
+            emit result(action, QVariantMap{
+                {QStringLiteral("error"), -2},
+                {QStringLiteral("message"), message.isEmpty()
+                                                ? QStringLiteral("落雪音源获取播放地址失败")
+                                                : message},
+                {ApiArg::Hash, hash},
+                {ApiArg::Type, args.value(ApiArg::Type)}
+            }, source);
         }
         return;
     }
@@ -531,17 +542,21 @@ void ScriptSourceWorker::callNow(int source, const QString &action, const QVaria
     if (!callable.isCallable()) {
         qWarning() << "[sources] 插件缺少函数:" << entry->file << action
                    << candidates.join(QLatin1Char('/'));
-        fail(-3, QStringLiteral("缺少函数: ") + action);
+        emit result(action, QVariantMap{
+            {"error", -3},
+            {"message", QStringLiteral("缺少函数: ") + action}
+        }, source);
         return;
     }
 
-    QVariantMap scriptArgs = args;
-    scriptArgs.remove(ApiArg::PlayRequest);
-    const QJSValue returned = callable.call({entry->js->toScriptValue(scriptArgs)});
+    const QJSValue returned = callable.call({entry->js->toScriptValue(args)});
     if (returned.isError()) {
         qWarning() << "[sources] 插件执行出错:" << entry->file << usedFunction
                    << returned.toString();
-        fail(-2, returned.toString());
+        emit result(action, QVariantMap{
+            {"error", -2},
+            {"message", returned.toString()}
+        }, source);
         return;
     }
 

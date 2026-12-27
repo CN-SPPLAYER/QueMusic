@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
+//
 // 进程间通信协议定义：命名规则、长度前缀 CBOR 分帧、信封构造与方法/事件契约常量。
 #pragma once
 
@@ -45,7 +46,7 @@ inline constexpr QLatin1StringView AudioSetPitchSemitones("audio.setPitchSemiton
 inline constexpr QLatin1StringView AudioSetDeviceIndex("audio.setDeviceIndex");
 inline constexpr QLatin1StringView AudioSetFollowSystemDevice("audio.setFollowSystemDevice");
 inline constexpr QLatin1StringView AudioSetOutputSampleRate("audio.setOutputSampleRate");
-inline constexpr QLatin1StringView AudioSetBufferMs("audio.setBufferMs");
+inline constexpr QLatin1StringView AudioSetPeriodFrames("audio.setPeriodFrames");
 inline constexpr QLatin1StringView AudioSetDspProp("audio.setDspProp");
 inline constexpr QLatin1StringView AudioSetEqBand("audio.setEqBand");
 inline constexpr QLatin1StringView AudioApplyEqPreset("audio.applyEqPreset");

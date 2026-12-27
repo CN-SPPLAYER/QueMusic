@@ -30,6 +30,12 @@ private:
     static JSValue nativeHttp(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
     static JSValue nativeMd5(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
     static JSValue nativeLog(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+    static JSValue nativeHash(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+    static JSValue nativeRandomBytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+    static JSValue nativeAes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+    static JSValue nativeRsaEncrypt(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+    static JSValue nativeBufFrom(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+    static JSValue nativeBufToString(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 
     QString performHttp(const QString &url, const QJsonObject &options);
     QJsonObject callJson(const char *function, const QString &argument, bool *ok = nullptr);

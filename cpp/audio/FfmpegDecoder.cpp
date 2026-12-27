@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2025-2026 QueMusic Contributors
+//
 #include "FfmpegDecoder.h"
 
 #include <QDebug>
@@ -82,18 +83,23 @@ int layoutChannels(const AVChannelLayout &layout)
 
 } // namespace
 
-// 自定义 AVIO：.part 仍在被追加时，读到前沿等数据；complete 后才是真 EOF。仅解码线程使用。
+// ---------------------------------------------------------------- 渐进式下载的自定义 IO
+//
+// .part 文件还在被下载线程追加时，FFmpeg 自带的 file 协议会把"当前文件尾"当成 EOF。
+// 这里把文件包成自定义 AVIOContext：读到前沿就在回调里等数据，供数探针说"下完了"之后
+// 读到文件尾才是真 EOF。上下文只被解码线程使用。
 
 struct GrowingFile
 {
     QFile file;
     std::function<bool()> feeding;        // true = 文件还会增长
-    std::function<bool()> complete;       // feeding=false 时：true=下载完成，false=断供/失败
     std::function<void(bool)> onStall;    // 等数据状态翻转通知
     const std::atomic<bool> *abort = nullptr;
     bool stalled = false;
-    // ftyp 容器将 AVSEEK_SIZE 答为全量大小，供 FFmpeg mov/sidx 判完整；其余格式保持前沿语义
-    // （mp3 的 ID3v1、wav 的时长推算都依赖“只见前沿”）。
+    // 非 0 时 AVSEEK_SIZE 答远端全量大小。只对 ftyp 容器（mov/mp4/m4a/分片 m4s）启用：
+    // FFmpeg 拿这个值做 mov 头解析预算和 sidx 完备性判定，答前沿会把分片索引建一半，
+    // 播到索引尽头就误报文件结束。其余格式必须保持前沿语义——mp3 打开时要读文件尾找
+    // ID3v1，wav/无 Xing mp3 的时长缩放也依赖"FFmpeg 只见到前沿"的前提
     qint64 totalBytes = 0;
 };
 
@@ -130,11 +136,6 @@ int growingRead(void *opaque, uint8_t *buf, int size)
 
         // n == 0：到了当前文件尾
         if (!g->feeding || !g->feeding()) {
-            // 只有下载完成才是真 EOF；失败 / 暂停 / 取消都必须报错，不能伪装成播完触发切歌
-            if (g->complete && !g->complete()) {
-                setStalled(g, false);
-                return AVERROR(EIO);
-            }
             // 供数刚结束的竞态保险：磁盘上还有没读完的数据就不是真 EOF，继续读
             if (g->file.size() > g->file.pos())
                 continue;
@@ -161,8 +162,10 @@ int64_t growingSeek(void *opaque, int64_t offset, int whence)
 {
     auto *g = static_cast<GrowingFile *>(opaque);
     if (whence == AVSEEK_SIZE) {
-        // mov 头预算和 sidx 完备性都看 avio_size：答前沿会让分片索引提前结束（假 EOF）；
-        // 只在 ftyp 容器且总大小已知时返回 totalBytes。
+        // 实证依据（FFmpeg 9.0.2 mov.c）：头解析预算（mov_read_header 的 atom.size）与 sidx 的
+        // 完备性判定（is_complete = sidx 覆盖长度 == avio_size）都拿这个值；答前沿会把分片索引
+        // 冻结在起播时已下载的部分（B 站 .m4s 实测 20~28s 处 AVERROR_EOF 假播完）。只在 ftyp
+        // 容器且总大小已知时启用；其余格式退回前沿，保持旧行为
         return g->totalBytes > 0 ? g->totalBytes : g->file.size();
     }
 
@@ -405,7 +408,6 @@ bool FfmpegDecoder::open(const QString &pathOrUrl, QString *error, const QByteAr
     m_meta.rgTrackPeak = dictNumber(meta, "REPLAYGAIN_TRACK_PEAK");
 
     m_eof = false;
-    m_naturalEnd = false;
     m_skipUntilMs = 0.0;
     m_stageFrames = m_stageOffset = 0;
     clearAbort();
@@ -467,11 +469,6 @@ void FfmpegDecoder::setStallCallback(std::function<void(bool)> onStall)
     m_stallCallback = std::move(onStall);
 }
 
-void FfmpegDecoder::setFeedCompleteProbe(std::function<bool()> probe)
-{
-    m_feedCompleteProbe = std::move(probe);
-}
-
 bool FfmpegDecoder::openGrowingFile(const QString &path, QString *error)
 {
     m_grow = std::make_unique<GrowingFile>();
@@ -483,7 +480,6 @@ bool FfmpegDecoder::openGrowingFile(const QString &path, QString *error)
         return false;
     }
     m_grow->feeding = m_feedingProbe;
-    m_grow->complete = m_feedCompleteProbe;
     m_grow->onStall = m_stallCallback;
     m_grow->abort = &m_abort;
     // 只认 ftyp 容器（见 GrowingFile::totalBytes 注释）；开头不是 ftyp 一律保持前沿语义
@@ -573,7 +569,6 @@ void FfmpegDecoder::close()
     m_stageFrames = m_stageOffset = 0;
     m_meta = Meta();
     m_eof = false;
-    m_naturalEnd = false;
     m_error = 0;
 }
 
@@ -650,9 +645,7 @@ int FfmpegDecoder::decodeNextFrame()
                 av_packet_unref(m_pkt);
                 continue;
             }
-            if (read == AVERROR_EOF)
-                m_naturalEnd = true;
-            else if (!m_abort.load(std::memory_order_relaxed))
+            if (read != AVERROR_EOF && !m_abort.load(std::memory_order_relaxed))
                 m_error = read;
             m_eof = true;
             avcodec_send_packet(m_codecCtx, nullptr);
@@ -677,13 +670,8 @@ int FfmpegDecoder::readFrames(float *out, int frames)
             if (m_abort.load(std::memory_order_relaxed))
                 break;
             if (decodeNextFrame() == 0) {
-                if (m_error != 0 && !m_abort.load(std::memory_order_relaxed)) {
-                    // 已解码出部分帧时先交付；错误保留在 m_error，下一轮必须返回 -1，
-                    // 不能因为随后的 0 帧读取把真实错误静默吞掉而走成“播完切歌”。
-                    if (produced > 0)
-                        break;
-                    return -1;
-                }
+                if (m_error != 0 && !m_abort.load(std::memory_order_relaxed))
+                    return produced > 0 ? produced : -1;
                 break;
             }
         }
@@ -714,7 +702,6 @@ bool FfmpegDecoder::seekTo(qint64 ms)
         av_packet_unref(m_pkt);
     m_stageFrames = m_stageOffset = 0;
     m_eof = false;
-    m_naturalEnd = false;
     m_error = 0;
     m_skipUntilMs = double(target);
     m_lastPtsMs = double(target);

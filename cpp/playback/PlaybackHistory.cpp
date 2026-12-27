@@ -4,6 +4,7 @@
 #include "PlaybackHistory.h"
 
 #include "AppSettings.h"
+#include "Config.h"
 #include "daemon/ProcessMode.h"
 #include "ipc/IpcClient.h"
 #include "ipc/IpcProtocol.h"
@@ -14,10 +15,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-
-namespace {
-const auto kHistoryStateFile = QStringLiteral("playback-history.json");
-}
 
 PlaybackHistory::PlaybackHistory(QObject *parent)
     : QAbstractListModel(parent)
@@ -124,12 +121,9 @@ void PlaybackHistory::load()
     if (isUiClient())
         return;
 
-    QJsonDocument document = AppSettings::loadPlaybackState(kHistoryStateFile);
-    if (!document.isArray()) {
-        const auto legacy = AppSettings::value(QStringLiteral("Options"), QStringLiteral("playHistory"));
-        document = QJsonDocument::fromJson(legacy.toString().toUtf8());
-    }
-    const QJsonArray array = document.array();
+    const QString json = Config::instance()->playHistory();
+    const QJsonDocument document = QJsonDocument::fromJson(json.toUtf8());
+    const QJsonArray array = document.isArray() ? document.array() : QJsonArray();
 
     QVector<HistoryEntry> entries;
     entries.reserve(array.size());
@@ -172,17 +166,9 @@ void PlaybackHistory::save()
             {QStringLiteral("time"), entry.time}
         });
     }
-    if (!AppSettings::savePlaybackState(kHistoryStateFile, QJsonDocument(array))) {
-        qWarning() << "[playback] 无法保存播放历史";
-        return;
-    }
-
-    const auto options = QStringLiteral("Options");
-    const auto legacyHistory = QStringLiteral("playHistory");
-    if (AppSettings::value(options, legacyHistory).isValid()) {
-        AppSettings::remove(options, legacyHistory);
-        AppSettings::sync();
-    }
+    Config::instance()->set_playHistory(
+        QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
+    AppSettings::sync();
 }
 
 void PlaybackHistory::trim()
@@ -254,7 +240,7 @@ void PlaybackHistory::applyRemoteAdd(const HistoryEntry &entry)
     if (entry.path.isEmpty())
         return;
     for (int i = 0; i < m_entries.size(); ++i) {
-        if (m_entries.at(i).path != entry.path || m_entries.at(i).source != entry.source)
+        if (m_entries.at(i).path != entry.path)
             continue;
         if (i == 0) {
             m_entries[0] = entry;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
+//
 // 在线音乐磁盘缓存管理器（渐进式下载，边下边播）
 #ifndef STREAMCACHEMANAGER_H
 #define STREAMCACHEMANAGER_H
@@ -14,19 +15,21 @@
 #include <QVariantMap>
 
 #include <atomic>
-#include <functional>
-#include <memory>
 
 class QFile;
 class QNetworkAccessManager;
 class QNetworkReply;
-class QNetworkRequest;
 
 class StreamCacheManager;
 
-// 会话归 StreamCacheManager 所有（不要 delete），obtain()/release() 引用计数严格配对。
-// ready() 每次起播前按 queued 补发一次；failed() 最多一次（已起播会先有限续传）。
-// 引用归零即停网络、保留 .part 供续传；再次 obtain 同一键继续。
+// 会话：一个缓存键对应的一次获取过程。对象归 StreamCacheManager 所有（不要 delete），
+// 调用方通过 obtain() 取得引用、release() 归还，严格配对。
+//
+//   ready()      恰好发一次，表示"现在可以起播"；对之后接入的引用方按 queued 补发，不会错过。
+//                Streamed：已下载到起播门控；Direct / WaitForComplete：完整文件已就绪。
+//   failed()     最多发一次。未起播的会话一失败即报；已起播的会话先做有限次断线续传，
+//                重试耗尽才报。调用方收到后应 release() 并回退直连。
+//   会话引用归零（release）时立即停止网络，.part 保留供下次续传；再次 obtain 同一键会接着下。
 class StreamCacheSession : public QObject
 {
     Q_OBJECT
@@ -42,20 +45,15 @@ public:
     // 可直接交给解码器的本地路径；未就绪（探测中 / WaitForComplete 未转正）为空串。
     // Streamed 下载完成、会话被归还后，会从 .part 切换为正式文件。
     QString localPath() const { return m_localPath; }
-    bool complete() const { return m_state->load(std::memory_order_acquire) == State::Complete; }
+    bool complete() const { return m_complete.load(std::memory_order_acquire); }
     qint64 downloadedBytes() const { return m_bytes; }
     qint64 totalBytes() const { return m_totalBytes; }   // -1 = 未知
     // 解码线程经供数探针调用：true = 文件还会继续增长（下载中，含断线重试的间隔），
     // 读到文件尾应等待；false 后读到文件尾才是真 EOF。
-    // 解码线程只持有独立的标记，不跨线程解引用已经归还的 QObject。
-    bool isFeeding() const { return m_state->load(std::memory_order_acquire) == State::Feeding; }
-    std::function<bool()> feedingProbe() const
+    bool isFeeding() const
     {
-        return [state = m_state] { return state->load(std::memory_order_acquire) == State::Feeding; };
-    }
-    std::function<bool()> completeProbe() const
-    {
-        return [state = m_state] { return state->load(std::memory_order_acquire) == State::Complete; };
+        return !m_complete.load(std::memory_order_acquire) && !m_failed.load(std::memory_order_acquire)
+               && !m_stopped.load(std::memory_order_acquire);
     }
 
 signals:
@@ -66,12 +64,14 @@ signals:
 
 private:
     friend class StreamCacheManager;
+    enum class Phase { Probe, Download, Done };
 
     explicit StreamCacheSession(StreamCacheManager *manager, const QUrl &url, const QString &key,
                                 const QString &partPath, const QString &finalPath);
 
     // —— 仅 StreamCacheManager 调用 ——
     void start(const QVariantMap &headers);   // 缓存未命中：开始探测
+    void resumeAfterRelease();                // 归还后再次被 obtain：从当前阶段继续
     void handleReleased();                    // 引用归零：停网络、补转正
 
     void startProbe();
@@ -84,7 +84,7 @@ private:
     bool validateFetchResponse(int status, const QByteArray &contentRange);
     void onFetchReadyRead();
     void onFetchFinished();
-    void handleFetchFailure(int httpStatus, const QString &reason);
+    void handleFetchFailure(int networkError, int httpStatus, const QString &reason);
     void finishDownload();
     void failSession(const QString &reason);
     bool tryFinalize();
@@ -107,14 +107,16 @@ private:
     QString m_localPath;
 
     Strategy m_strategy = Strategy::Streamed; // 探测前的乐观缺省
+    Phase m_phase = Phase::Probe;
     qint64 m_totalBytes = -1;
     qint64 m_bytes = 0;
     qint64 m_resumeBase = 0;                  // 续传基线：本次请求 Range 的起点
     int m_retryLeft = 3;
 
-    // 归还后新会话从磁盘恢复，旧解码器的标记不再变回 true。
-    enum class State { Feeding, Complete, Stopped };
-    std::shared_ptr<std::atomic<State>> m_state = std::make_shared<std::atomic<State>>(State::Feeding);
+    // 跨线程可见（isFeeding 由解码线程调用），必须是原子量
+    std::atomic<bool> m_complete{false};
+    std::atomic<bool> m_failed{false};
+    std::atomic<bool> m_stopped{false};       // 引用归零后被暂停：不再供数，obtain 复用时恢复
 
     bool m_readyEmitted = false;
     bool m_partHandedOut = false;             // ready 时交出的是 .part 路径：改名须推迟到归还后
@@ -150,7 +152,7 @@ public:
 
     // 变更缓存目录并重建；不做迁移（在途会话仍写各自创建时的目录）
     void setCacheDir(const QString &dir);
-    // 缓存占用上限。<= 0 表示不限制
+    // 缓存占用上限；obtain() 时超限触发 LRU。<= 0 表示不限制
     void setLimitBytes(qint64 bytes);
 
     // 取（或复用）一个缓存键的会话，引用计数 +1。
@@ -162,11 +164,11 @@ public:
     // 归还引用；计数归零后停止网络（保留 .part 供续传）。与 obtain() 严格配对。
     void release(StreamCacheSession *s);
     // 放弃一个会话的全部缓存：归还其全部引用、停止网络、删除 .part / 正式文件、移出复用表。
-    // 用于缓存文件被证明不可用（损坏 / 解码失败）的场合
+    // 用于缓存文件被证明不可用（损坏 / 解码失败）的场合；会话对象本身仍然存活
     void discard(StreamCacheSession *s);
 
     qint64 cacheUsageBytes() const;   // 缓存目录占用（目录扫描）
-    bool clearCache();                // 活跃文件延迟删除，其余文件删除失败时返回 false
+    void clearCache();                // 删除全部缓存文件；活跃会话涉及的文件推迟到其归还后删
 
 private:
     friend class StreamCacheSession;
@@ -174,17 +176,14 @@ private:
     QNetworkAccessManager *nam() const { return m_nam; }
     void forgetSession(const StreamCacheSession *session);
     QSet<QString> protectedSessionPaths() const;
-    void requestPrune();
-    void pruneLru();
+    void pruneLru(const QSet<QString> &extraProtected);
     void onSessionSettled();
     void ensureDir();
 
     QNetworkAccessManager *m_nam = nullptr;
     QString m_cacheDir;
     qint64 m_limitBytes = 1024LL * 1024 * 1024;
-    QElapsedTimer m_lastPrune;
-    QTimer m_pruneTimer;
-    QHash<QString, StreamCacheSession *> m_sessions; // 按 .part 绝对路径复用活跃会话
+    QHash<QString, StreamCacheSession *> m_sessions; // key = 缓存键
     QSet<QString> m_deferredDeletes;                 // clearCache 时被活跃会话占住、待其归还后删的路径
 };
 
