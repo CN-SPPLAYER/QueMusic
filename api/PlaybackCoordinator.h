@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 // 播放地址 / 歌词 / 下载元数据链路；通过信号向宿主发请求。
 
 #ifndef PLAYBACKCOORDINATOR_H
@@ -12,6 +11,7 @@
 #include <QSet>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -31,8 +31,9 @@ public:
     void setSoundQuality(int quality) { m_soundQuality = quality; }
     void setSourcePlugins(const QList<int> &ids) { m_sourcePlugins = ids; }
 
-    // 播放代次：type 0 的 getMusicInfo 发起时调用，用来源 hash 判定过期响应。
-    void beginPlay(const QString &hash, int source);
+    int beginPlay(const QString &hash, int source);
+    void expectPlayHash(const QString &hash) { m_playHash = hash; }
+    void expectPlaybackLyrics(const QString &hash, int source);
     void invalidate();
 
     void handleMusicInfo(const QVariantMap &data, int source);
@@ -70,6 +71,7 @@ private:
         QString title;
         QString artist;
         int duration = 0;
+        int playGeneration = 0;
     };
 
     struct BiliTrack
@@ -80,8 +82,16 @@ private:
         int duration = 0;
     };
 
+    using MediaKey = QPair<int, QString>;
+    struct DownloadLyrics
+    {
+        quint64 request = 0;
+        QList<QVariantMap> downloads;
+    };
+
     int resolveSource(int source) const { return source < 0 ? m_defaultSource : source; }
-    bool isStalePlayResponse(const QString &playHash, int source) const;
+    void finishDownloads(const MediaKey &key, const QVariantList &lyrics,
+                         const QVariantList &translate);
     void findOnlineLyrics(const QString &title, const QString &artist, int duration);
     void startChain(const QVariantMap &data, const QString &hash, int source);
     void finishChain();
@@ -97,6 +107,8 @@ private:
     int m_playGeneration = 0;
     QString m_playHash;
     int m_playSource = -1;
+    bool m_playPending = false;
+    MediaKey m_playLyrics;
 
     int m_soundQuality = 2;
     QList<int> m_sourcePlugins;
@@ -106,15 +118,16 @@ private:
     QTimer *m_chainTimer = nullptr;
     QString m_chainHash;
     QString m_chainTrialUrl;
+    QStringList m_chainPluginErrors;
     QVariantMap m_chainData;
     int m_chainSource = -1;
 
     int m_localLyricsGeneration = 0;
     QHash<int, LyricSearch> m_localLyricSearches;   // 本地文件搜词（结果回填文件）
     QHash<int, LyricSearch> m_onlineLyricSearches;  // B 站无字幕时的在线回退
-    QHash<QString, LyricSearch> m_pendingLocalLyrics;
-    QHash<QString, int> m_lyricGenerations;
-    QHash<QString, QVariantMap> m_pendingDownloads;
+    QHash<MediaKey, LyricSearch> m_pendingLocalLyrics;
+    QHash<MediaKey, DownloadLyrics> m_pendingDownloads;
+    quint64 m_downloadRequest = 0;
     BiliTrack m_biliTrack;
 };
 

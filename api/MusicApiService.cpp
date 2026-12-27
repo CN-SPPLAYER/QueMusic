@@ -195,10 +195,9 @@ MusicApiService::MusicApiService(QObject *parent)
             [this](const QString &action, const QVariantMap &args, int source) {
                 send(action, args, source, true);
             });
-    m_playback->setSoundQuality(m_soundQuality);
     connect(m_playback.get(), &PlaybackCoordinator::lowQualityRequested, this,
             [this](const QString &hash, int source) {
-                getMusicInfoAtQuality(hash, 0, source, 0);
+                requestMusicInfoAtQuality(hash, 0, source, 0, true);
             });
     connect(m_playback.get(), &PlaybackCoordinator::downloadRequested, this,
             [this](const QString &url, const QString &fileName, const QVariantMap &meta) {
@@ -218,8 +217,10 @@ MusicApiService::MusicApiService(QObject *parent)
     m_source = config->mainMusicSource();
     m_soundQuality = qBound(0, config->soundQuality(), 3);
     m_downloader.setDownloadPath(config->downloadFolder());
-    if (m_playback)
+    if (m_playback) {
         m_playback->setDefaultSource(m_source);
+        m_playback->setSoundQuality(m_soundQuality);
+    }
     connect(config, &Config::mainMusicSourceChanged, this, [this, config] {
         const int source = config->mainMusicSource();
         if (m_source == source)
@@ -605,28 +606,44 @@ void MusicApiService::sendResolved(const QString &action, const QVariantMap &arg
     provider->request(resolvedSource, action, args);
 }
 
+void MusicApiService::search(const QString &action, const QVariantMap &args, int source)
+{
+    if (const auto request = m_searchRequests.submit(action, args, source))
+        dispatchSearch(*request);
+}
+
+void MusicApiService::dispatchSearch(const SearchRequests::Request &request)
+{
+    beginRequest(request.action);
+    if (MusicSource *provider = m_registry.source(request.source))
+        provider->request(request.source, request.action, request.args);
+    else
+        handleResult(request.action, ApiCommon::listResult({}), request.source);
+}
+
 void MusicApiService::searchSongs(const QString &keyword, int type, int page, int pageSize,
                                   int source)
 {
-    send(ApiAction::SearchSongs, {{ApiArg::Keyword, keyword}, {ApiArg::Type, type}, {ApiArg::Page, page}, {ApiArg::PageSize, pageSize}}, source);
+    search(ApiAction::SearchSongs, {{ApiArg::Keyword, keyword}, {ApiArg::Type, type},
+           {ApiArg::Page, qMax(1, page)}, {ApiArg::PageSize, pageSize}}, resolveSource(source));
 }
 
 void MusicApiService::searchMvs(const QString &keyword, int page, int pageSize, int source)
 {
-    if (keyword.trimmed().isEmpty())
-        return;
-
     const int resolved = resolveSource(source);
-    if (!sourceSupportsMv(resolved)) {
+    if (keyword.trimmed().isEmpty() || !sourceSupportsMv(resolved)) {
+        if (page <= 1)
+            m_searchRequests.invalidate();
+        if (keyword.trimmed().isEmpty())
+            return;
         emit warned(QStringLiteral("%1 暂不支持 MV，试试酷狗 / 网易云 / QQ音乐 / 哔哩哔哩")
                         .arg(sourceNameOf(resolved)),
                     2);
         return;
     }
-    send(ApiAction::SearchMvs,
-         {{ApiArg::Keyword, keyword}, {ApiArg::Page, qMax(1, page)},
-          {ApiArg::PageSize, qBound(1, pageSize, 50)}},
-         source);
+    search(ApiAction::SearchMvs,
+           {{ApiArg::Keyword, keyword}, {ApiArg::Page, qMax(1, page)},
+            {ApiArg::PageSize, qBound(1, pageSize, 50)}}, resolved);
 }
 
 QVariantMap MusicApiService::pickBestMv(const QVariantList &items, const QString &title,
@@ -927,7 +944,7 @@ void MusicApiService::getMusicInfo(const QString &hash, int type, int source)
 
     if (isUiClient()) {
         if (type == 0 || type == 1) {
-            const QString baseHash = m_qualityCache->baseOf(hash);
+            const QString baseHash = m_qualityCache->baseOf(hash, resolved);
             QCborMap params;
             params.insert(QStringLiteral("hash"), hash);
             params.insert(QStringLiteral("baseHash"), baseHash);
@@ -940,9 +957,14 @@ void MusicApiService::getMusicInfo(const QString &hash, int type, int source)
         return;
     }
 
-    if (type == 0) m_playback->beginPlay(playHash, resolved);
+    QVariantMap args{{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}};
+    if (type == 0) {
+        const int request = m_playback->beginPlay(playHash, resolved);
+        if (resolved >= ApiSource::PluginBase)
+            args.insert(ApiArg::PlayRequest, request);
+    }
 
-    sendResolved(ApiAction::MusicInfo, {{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}}, resolved, type != 2);
+    sendResolved(ApiAction::MusicInfo, args, resolved, type != 2);
 }
 
 QVariantList MusicApiService::sourcePlugins() const
@@ -1066,6 +1088,12 @@ void MusicApiService::revealInFileManager(const QString &path)
 void MusicApiService::getMusicInfoAtQuality(const QString &hash, int type, int source,
                                             int quality)
 {
+    requestMusicInfoAtQuality(hash, type, source, quality, false);
+}
+
+void MusicApiService::requestMusicInfoAtQuality(const QString &hash, int type, int source,
+                                               int quality, bool retry)
+{
     const int resolved = resolveSource(source);
     const int bounded = qBound(0, quality, 3);
     SourceCredentials credentials = m_credentials.value(resolved);
@@ -1076,9 +1104,15 @@ void MusicApiService::getMusicInfoAtQuality(const QString &hash, int type, int s
     const QString playHash = resolved == ApiSource::Kugou
                                  ? m_qualityCache->resolve(hash, bounded)
                                  : hash;
-    sendResolved(ApiAction::MusicInfo,
-                 {{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}},
-                 resolved, type != 2);
+    QVariantMap args{{ApiArg::Hash, playHash}, {ApiArg::Id, playHash}, {ApiArg::Type, type}};
+    if (type == 0 && retry) {
+        m_playback->expectPlayHash(playHash);
+    } else if (type == 0) {
+        const int request = m_playback->beginPlay(playHash, resolved);
+        if (resolved >= ApiSource::PluginBase)
+            args.insert(ApiArg::PlayRequest, request);
+    }
+    sendResolved(ApiAction::MusicInfo, args, resolved, type != 2);
 
     if (MusicSource *provider = m_registry.source(resolved))
         provider->applyCredentials(m_credentials.value(resolved));
@@ -1103,7 +1137,9 @@ void MusicApiService::invalidatePlayRequest()
 
 void MusicApiService::getLyricInfo(const QString &hash, int duration, int source)
 {
-    send(ApiAction::LyricInfo, {{ApiArg::Hash, hash}, {ApiArg::Duration, duration}}, source, false);
+    const int resolved = resolveSource(source);
+    m_playback->expectPlaybackLyrics(hash, resolved);
+    send(ApiAction::LyricInfo, {{ApiArg::Hash, hash}, {ApiArg::Duration, duration}}, resolved, false);
 }
 
 void MusicApiService::getPersonalFm(int page, int pageSize, int source)
@@ -1229,12 +1265,12 @@ void MusicApiService::seedQualityCacheFromRemote(const QString &baseHash,
 void MusicApiService::playOnlineFromRemote(const QString &baseHash, const QString &playHash,
                                            int source, const QVariantMap &song)
 {
-    seedQualityCacheFromRemote(baseHash, playHash, song);
-
     int resolved = source;
     if (resolved < 0 && song.value(QStringLiteral("source")).isValid())
         resolved = song.value(QStringLiteral("source")).toInt();
     resolved = resolveSource(resolved);
+    if (resolved == ApiSource::Kugou)
+        seedQualityCacheFromRemote(baseHash, playHash, song);
 
     const QString targetHash = !playHash.isEmpty() ? playHash : baseHash;
     if (targetHash.isEmpty()) {
@@ -1252,12 +1288,12 @@ void MusicApiService::playOnlineFromRemote(const QString &baseHash, const QStrin
 void MusicApiService::downloadOnlineFromRemote(const QString &baseHash, const QString &playHash,
                                                int source, const QVariantMap &song)
 {
-    seedQualityCacheFromRemote(baseHash, playHash, song);
-
     int resolved = source;
     if (resolved < 0 && song.value(QStringLiteral("source")).isValid())
         resolved = song.value(QStringLiteral("source")).toInt();
     resolved = resolveSource(resolved);
+    if (resolved == ApiSource::Kugou)
+        seedQualityCacheFromRemote(baseHash, playHash, song);
 
     const QString targetHash = !playHash.isEmpty() ? playHash : baseHash;
     if (targetHash.isEmpty()) {
@@ -1305,6 +1341,20 @@ void MusicApiService::onIpcEvent(const QString &event, const QCborMap &payload)
 
 void MusicApiService::handleResult(const QString &action, const QVariant &data, int source)
 {
+    std::optional<SearchRequests::Request> followUp;
+    if (action == ApiAction::SearchSongs || action == ApiAction::SearchMvs) {
+        const auto search = m_searchRequests.complete(action, source);
+        if (!search)
+            return;
+        followUp = search->followUp;
+        if (!search->current) {
+            endRequest(action);
+            if (followUp)
+                dispatchSearch(*followUp);
+            return;
+        }
+    }
+
     const QString prefix = action + QLatin1Char('|') + QString::number(source) + QLatin1Char('|');
     for (auto it = m_inflight.begin(); it != m_inflight.end();) {
         if (it.key().startsWith(prefix))
@@ -1329,6 +1379,8 @@ void MusicApiService::handleResult(const QString &action, const QVariant &data, 
 
     if (!m_router->route(action, data, source))
         qWarning() << "MusicApiService: 未知消息类型:" << action;
+    if (followUp)
+        dispatchSearch(*followUp);
 }
 
 void MusicApiService::setLocalLyrics()

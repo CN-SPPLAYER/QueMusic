@@ -35,6 +35,7 @@ QString localFile(const QString &path)
 }
 
 constexpr int kStreamStartTimeoutMs = 15000;   // 在线缓存起播看门狗：这么久还没进展就回退直连
+const auto kQueueStateFile = QStringLiteral("playback-queue.json");
 
 }
 
@@ -49,11 +50,6 @@ Playback::Playback(QObject *parent)
 
     m_cover = new CoverHelper(this);
     QQmlEngine::setObjectOwnership(m_cover, QQmlEngine::CppOwnership);
-    if (!config->cacheUrl().isEmpty())
-        m_cover->setCacheDir(config->cacheUrl());
-    connect(config, &Config::cacheUrlChanged, this, [this, config] {
-        m_cover->setCacheDir(config->cacheUrl());
-    });
     connect(&m_queue, &QueueModel::countChanged, this, &Playback::countChanged);
 
     if (isUiClient()) {
@@ -132,20 +128,10 @@ Playback::Playback(QObject *parent)
     // 在线流缓存：目录/上限跟随 Config；开关是否生效由各起播路径即时读取
     // （中途关闭不打断当前曲目，下一源起走直连）
     m_streamCache = new StreamCacheManager(this);
-    {
-        const QString cacheDir = config->streamCacheDir();
-        if (!cacheDir.isEmpty()) {
-            QDir().mkpath(cacheDir);
-            m_streamCache->setCacheDir(cacheDir);
-        }
-        m_streamCache->setLimitBytes(qint64(config->streamCacheLimitMb()) * 1024 * 1024);
-    }
+    m_streamCache->setCacheDir(config->streamCacheStorageDir());
+    m_streamCache->setLimitBytes(qint64(config->streamCacheLimitMb()) * 1024 * 1024);
     connect(config, &Config::streamCacheDirChanged, this, [this, config] {
-        const QString dir = config->streamCacheDir();
-        if (dir.isEmpty())
-            return;
-        QDir().mkpath(dir);
-        m_streamCache->setCacheDir(dir);
+        m_streamCache->setCacheDir(config->streamCacheStorageDir());
     });
     connect(config, &Config::streamCacheLimitMbChanged, this, [this, config] {
         m_streamCache->setLimitBytes(qint64(config->streamCacheLimitMb()) * 1024 * 1024);
@@ -508,6 +494,8 @@ void Playback::adoptWebDavAudio(const QString &url, const QString &audioPath, co
 void Playback::releaseStreamSession()
 {
     m_streamStartTimer.stop();
+    m_streamSessionKey.clear();
+    m_streamStart = {};
     m_streamSessionStarted = false;
     m_engine.setStreamingHints(0, 0, {});
     if (m_streamSession) {
@@ -551,7 +539,7 @@ void Playback::openStreamSession(const QUrl &remoteUrl, const QVariantMap &heade
     m_streamStartTimer.stop();
     m_streamSessionStarted = false;
     m_streamSessionKey = cacheKey;
-    m_streamStart = StreamStart{remoteUrl, headers, start};
+    m_streamStart = StreamStart{remoteUrl, headers, start, m_current.path};
 
     StreamCacheSession *session = m_streamCache ? m_streamCache->obtain(remoteUrl, headers, cacheKey)
                                                 : nullptr;
@@ -581,9 +569,8 @@ void Playback::openStreamSession(const QUrl &remoteUrl, const QVariantMap &heade
         }
         if (guard->strategy() == StreamCacheSession::Strategy::Streamed) {
             // 边下边播：解码器读 .part，读到前沿等数据；总字节数用于按文件大小估时长的格式
-            const QPointer<StreamCacheSession> g = guard;
-            m_engine.setStreamingHints(0, guard->totalBytes(),
-                                       [g] { return g && g->isFeeding(); });
+            m_engine.setStreamingHints(0, guard->totalBytes(), guard->feedingProbe(),
+                                       guard->completeProbe());
         } else {
             m_engine.setStreamingHints(0, 0, {});
         }
@@ -609,6 +596,10 @@ void Playback::openStreamSession(const QUrl &remoteUrl, const QVariantMap &heade
 
 void Playback::fallbackFromStreamSession(bool discardCache)
 {
+    if (!m_streamSession || m_streamStart.trackPath != m_current.path) {
+        releaseStreamSession();
+        return;
+    }
     // 由 failed 回调 / 起播看门狗 / 缓存文件播放失败调用，且会话仍是当前曲目的。
     // 未起播：直连从头播；已起播后缓存断了：直连从当前位置续播，不从头来。
     const StreamStart info = m_streamStart;
@@ -616,6 +607,8 @@ void Playback::fallbackFromStreamSession(bool discardCache)
     const QPointer<StreamCacheSession> guard = m_streamSession;
 
     m_streamStartTimer.stop();
+    m_streamSessionKey.clear();
+    m_streamStart = {};
     m_streamSession = nullptr;
     m_streamSessionStarted = false;
     m_engine.setStreamingHints(0, 0, {});
@@ -672,7 +665,7 @@ void Playback::prepareNext()
         m_engine.clearNextSource();
         releaseWarmStreamSession();
     };
-    if (!m_inplay) {
+    if (!m_inplay || m_sleepMode == 2) {
         noNext();
         return;
     }
@@ -725,6 +718,10 @@ void Playback::prepareNext()
 
 void Playback::onTrackAdvanced()
 {
+    if (m_sleepMode == 2) {
+        sleepEnd();
+        return;
+    }
     const int index = m_cursor.takeAuto();
     if (index < 0)
         return;
@@ -742,22 +739,26 @@ void Playback::onTrackAdvanced()
     else
         m_engine.prepareNextSource(nextUrl);
 
-    QMetaObject::invokeMethod(this, [this, index, path = track.path] {
-        adoptAuto(index, path);
+    QMetaObject::invokeMethod(this, [this, index, key = track.key()] {
+        adoptAuto(index, key);
     }, Qt::QueuedConnection);
 }
 
-void Playback::adoptAuto(int index, const QString &path)
+void Playback::adoptAuto(int index, const TrackKey &key)
 {
     if (m_audioIndex.load(std::memory_order_acquire) != index)
         return;
-    const int row = rowFor(index, path);
+    if (m_sleepMode == 2) {
+        sleepEnd();
+        return;
+    }
+    const int row = rowFor(index, key);
     if (row < 0)
         return;
     // 自动切歌：归还上一在线源的缓存会话并清引擎提示（新源已由解码线程直开，无流提示）
     releaseStreamSession();
     const QueueTrack track = m_queue.trackAt(row);
-    const bool ready = m_next.index == index && m_next.track.path == track.path;
+    const bool ready = m_next.index == index && m_next.track.key() == track.key();
     const QString title = ready && !m_next.title.isEmpty() ? m_next.title : track.name;
     const QString artist = ready && !m_next.artist.isEmpty() ? m_next.artist : track.artist;
     const QString cover = ready ? m_next.cover : QString();
@@ -786,6 +787,7 @@ void Playback::adoptAuto(int index, const QString &path)
     }
 
     if (m_api) {
+        m_api->invalidatePlayRequest();
         m_api->setLyricsData({});
         m_api->setLyricsTranslate({});
     }
@@ -831,9 +833,7 @@ void Playback::recordHistory()
 
 void Playback::next(bool random)
 {
-    // 手动切歌跟着当前循环模式走：随机模式下手动「下一首」也必须随机。
-    // 参数保留只为兼容既有调用点（界面/媒体键都传 false），不再作为唯一依据，
-    // 否则每个新入口都得记得传 true，漏一个就退回顺序播放。
+    // 手动切歌跟随循环模式（random 参数仅兼容旧调用点，不再作为唯一依据）。
     Q_UNUSED(random)
     const bool shuffle = m_cycle == PlaybackCursor::Shuffle;
     if (m_remote) {
@@ -860,7 +860,7 @@ bool Playback::enqueue(const QString &name, const QString &path,
                        const QString &songer, int source)
 {
     const QString itemPath = source < 0 ? localFile(path) : path;
-    if (itemPath.isEmpty() || m_queue.indexOfPath(itemPath) >= 0)
+    if (itemPath.isEmpty() || m_queue.indexOfTrack(itemPath, source) >= 0)
         return false;
     QueueTrack track;
     track.name = name;
@@ -886,7 +886,7 @@ void Playback::playNext(const QString &name, const QString &path,
     const QString itemPath = source < 0 ? localFile(path) : path;
     if (itemPath.isEmpty())
         return;
-    const int existing = m_queue.indexOfPath(itemPath);
+    const int existing = m_queue.indexOfTrack(itemPath, source);
     if (existing >= 0) {
         m_queue.moveTo(existing, m_queue.playListIndex() + 1);
         return;
@@ -910,7 +910,7 @@ void Playback::playItem(const QString &name, const QString &path,
     const QString itemPath = source < 0 ? localFile(path) : path;
     if (itemPath.isEmpty())
         return;
-    int index = m_queue.indexOfPath(itemPath);
+    int index = m_queue.indexOfTrack(itemPath, source);
     if (index < 0) {
         QueueTrack track;
         track.name = name;
@@ -936,11 +936,13 @@ void Playback::playLocalSong(const QString &path, const QString &name)
         return;
     m_pauseTimer.stop();
     setInplay(true);
-    const int index = m_queue.indexOfPath(localPath);
+    const int index = m_queue.indexOfTrack(localPath, -1);
     if (index >= 0) {
         playIndex(index);
         return;
     }
+    // 队列外的本地文件不经过 playIndex，也要取消旧歌的起播计时器。
+    releaseStreamSession();
     const QString title = name.isEmpty() ? QFileInfo(localPath).completeBaseName() : name;
     QueueTrack track;
     track.name = title;
@@ -1067,8 +1069,11 @@ void Playback::armSleep(int mode, int minutes)
         m_remote->armSleep(mode, minutes);
         return;
     }
+    const bool wasAtEnd = m_sleepMode == 2;
     m_sleepMode = qBound(0, mode, 2);
     m_sleepRemain = mode == 1 ? qMax(1, minutes) * 60 : 0;
+    if (wasAtEnd || m_sleepMode == 2)
+        prepareNext();
     if (m_sleepMode == 1 && m_sleepRemain > 0)
         m_sleepTimer.start();
     else
@@ -1082,9 +1087,12 @@ void Playback::stopSleep()
         m_remote->stopSleep();
         return;
     }
+    const bool wasAtEnd = m_sleepMode == 2;
     m_sleepMode = 0;
     m_sleepRemain = 0;
     m_sleepTimer.stop();
+    if (wasAtEnd)
+        prepareNext();
     emit sleepChanged();
 }
 
@@ -1101,8 +1109,8 @@ QString Playback::sleepLabel() const
 
 void Playback::sleepEnd()
 {
-    stopSleep();
     setInplay(false);
+    stopSleep();
     m_engine.clearNextSource();
     m_next = {};
     if (m_fadeEnabled && m_fadeMs > 0) {
@@ -1119,7 +1127,7 @@ void Playback::onQueueChanged()
     if (m_appending)
         return;
     m_cursor.setTracks(m_queue.tracks());
-    const int row = m_current.path.isEmpty() ? -1 : m_queue.indexOfPath(m_current.path);
+    const int row = m_current.path.isEmpty() ? -1 : rowFor(m_queue.playListIndex(), m_current.key());
     if (row >= 0) {
         m_audioIndex.store(row, std::memory_order_release);
         m_cursor.setIndex(row);
@@ -1180,33 +1188,18 @@ void Playback::onEngineError(int code, const QString &message)
         return;
     }
     // 经本地缓存文件起播后引擎才报错（文件损坏 / 容器不识别 / 等数据超时）：丢弃这份缓存，
-    // 从当前位置回退直连重试一次；直连再报错才走下面的自动跳过
+    // 从当前位置回退直连重试一次；直连再报错则停在当前曲目并提示原因
     if (m_streamSessionStarted && m_streamSession) {
         qWarning() << "[playback] 缓存文件播放失败，丢弃并回退直连:" << message;
         fallbackFromStreamSession(true);
         return;
     }
-    if (m_queue.count() < 2) {
-        setInplay(false);
-        m_engine.stop();
-        return;
-    }
-    if (m_autoSkipCount >= 2) {
-        m_autoSkipCount = 0;
-        emit warned(QStringLiteral("连续多首无法播放，已停止自动跳过"), 0);
-        setInplay(false);
-        m_engine.stop();
-        return;
-    }
-    ++m_autoSkipCount;
-    emit warned(QStringLiteral("当前歌曲无法播放，已自动跳过：") + message, 0);
-    const int index = m_cursor.takeManual(m_cycle == 2);
-    if (index >= 0) {
-        playIndex(index);
-    } else {
-        setInplay(false);
-        m_engine.stop();
-    }
+    // 解码/打开失败时保留当前曲目并停止播放，不再静默跳到下一首。
+    // 用户可查看错误提示后手动重试或切歌，避免网络抖动/坏文件导致歌曲被跳过。
+    m_autoSkipCount = 0;
+    emit warned(QStringLiteral("当前歌曲无法播放：") + message, 0);
+    setInplay(false);
+    m_engine.stop();
 }
 
 void Playback::onEngineMetaDataChanged()
@@ -1308,11 +1301,23 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
     Q_UNUSED(solve);
     if (playurl.isEmpty() || hash.isEmpty())
         return;
-    const bool pending = m_onlinePending && hash == m_current.path;
+    const TrackKey key{hash, source};
+    const bool pending = m_onlinePending && m_current.key() == key;
     if (m_onlinePending && !pending)
         return;
     m_onlinePending = false;
-    int index = m_queue.indexOfPath(hash);
+    // 搜索结果直接点播不经过 playIndex。接受新请求后才归还旧会话；
+    // 此刻确定起播意图，后续异步回调须尊重用户在加载期间的暂停操作。
+    if (!pending) {
+        releaseStreamSession();
+        m_pauseTimer.stop();
+        setInplay(true);
+        if (streamCacheActive()) {
+            m_engine.clearNextSource();
+            m_engine.beginLoading();
+        }
+    }
+    int index = rowFor(m_queue.playListIndex(), key);
     if (index < 0) {
         QueueTrack track;
         track.name = title;
@@ -1348,9 +1353,9 @@ void Playback::onUrlplay(const QString &playurl, const QString &title, const QSt
     }
     // 起播动作（本地缓存文件或回退直连的 playurl 都走这里，保持占位暂停/起播分支与现状一致）。
     // 暂停与否在调用时判断：开着在线缓存时它可能要等缓存就绪才被调用，期间用户可能按了暂停
-    const auto startSource = [this, pending](const QUrl &source, const QVariantMap &headers) {
+    const auto startSource = [this](const QUrl &source, const QVariantMap &headers) {
         m_engine.setSourceHeaders(headers);
-        if (pending && !m_inplay) {
+        if (!m_inplay) {
             m_engine.setSource(source);
             if (!m_pauseTimer.isActive())
                 m_engine.pause();
@@ -1405,20 +1410,16 @@ void Playback::onPlayFailed(const QString &hash, int source)
     m_next = {};
     if (!m_inplay)
         return;
+    // 取址失败（版权/网络/音源插件异常）时停在当前曲目并展示原因，不自动切到下一首。
+    m_autoSkipCount = 0;
     setInplay(false);
-    if (m_queue.count() < 2 || m_autoSkipCount >= 5)
-        return;
-    ++m_autoSkipCount;
-    const int index = m_cursor.takeManual(m_cycle == 2);
-    if (index >= 0)
-        playIndex(index);
 }
 
-int Playback::rowFor(int index, const QString &path) const
+int Playback::rowFor(int index, const TrackKey &key) const
 {
-    if (index >= 0 && index < m_queue.count() && m_queue.trackAt(index).path == path)
+    if (index >= 0 && index < m_queue.count() && m_queue.trackAt(index).key() == key)
         return index;
-    return m_queue.indexOfPath(path);
+    return m_queue.indexOfTrack(key.first, key.second);
 }
 
 void Playback::setInplay(bool inplay)
@@ -1538,10 +1539,25 @@ void Playback::saveQueue()
             {QStringLiteral("source"), track.source}
         });
     }
-    Config::instance()->set_lastQueue(
-        QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
-    Config::instance()->set_lastQueueIndex(m_queue.playListIndex());
-    AppSettings::sync();
+    const QJsonDocument state(QJsonObject{
+        {QStringLiteral("tracks"), array},
+        {QStringLiteral("index"), m_queue.playListIndex()}
+    });
+    if (!AppSettings::savePlaybackState(kQueueStateFile, state)) {
+        qWarning() << "[playback] 无法保存播放队列";
+        return;
+    }
+
+    // 新文件提交后才移除旧数据，写入失败时仍可从旧版配置恢复。
+    const auto options = QStringLiteral("Options");
+    const auto legacyQueue = QStringLiteral("lastQueue");
+    const auto legacyIndex = QStringLiteral("lastQueueIndex");
+    if (AppSettings::value(options, legacyQueue).isValid()
+        || AppSettings::value(options, legacyIndex).isValid()) {
+        AppSettings::remove(options, legacyQueue);
+        AppSettings::remove(options, legacyIndex);
+        AppSettings::sync();
+    }
 }
 
 void Playback::loadQueue()
@@ -1550,10 +1566,18 @@ void Playback::loadQueue()
     Config *config = Config::instance();
 
     if (m_queue.count() == 0 && config->autoRestoreQueue()) {
-        const QJsonDocument document = QJsonDocument::fromJson(config->lastQueue().toUtf8());
-        if (document.isArray()) {
+        const QJsonObject state = AppSettings::loadPlaybackState(kQueueStateFile).object();
+        QJsonValue savedTracks = state.value(QStringLiteral("tracks"));
+        int index = state.value(QStringLiteral("index")).toInt(-1);
+        if (!savedTracks.isArray()) {
+            const auto options = QStringLiteral("Options");
+            const auto legacy = AppSettings::value(options, QStringLiteral("lastQueue")).toString();
+            savedTracks = QJsonDocument::fromJson(legacy.toUtf8()).array();
+            index = AppSettings::get<int>(options, "lastQueueIndex", -1);
+        }
+        const QJsonArray array = savedTracks.toArray();
+        if (!array.isEmpty()) {
             QVector<QueueTrack> tracks;
-            const QJsonArray array = document.array();
             tracks.reserve(array.size());
             for (const QJsonValue &value : array) {
                 const QJsonObject object = value.toObject();
@@ -1569,7 +1593,6 @@ void Playback::loadQueue()
             }
             if (!tracks.isEmpty()) {
                 m_queue.appendTracks(tracks, false);
-                const int index = config->lastQueueIndex();
                 if (index >= 0 && index < m_queue.count()) {
                     m_queue.setPlayListIndex(index);
                     m_cursor.setIndex(index);
@@ -1593,7 +1616,7 @@ void Playback::restoreLastSong()
     if (path.isEmpty())
         return;
 
-    int index = m_queue.indexOfPath(path);
+    int index = m_queue.indexOfTrack(path, source);
     if (index < 0) {
         QueueTrack track;
         track.name = config->lastSongName();

@@ -65,6 +65,7 @@ public:
     ~Playback() override;
 
     static Playback *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
+    static Playback *instance() { return s_instance; }
     static void notifyApiReady(MusicApiService *api);
 
     AudioEngine *player() { return &m_engine; }
@@ -193,12 +194,12 @@ private:
     static QString streamCacheKeyFor(const QString &hash, int source);
     void prepareNext();
     void onTrackAdvanced();
-    void adoptAuto(int index, const QString &path);
+    void adoptAuto(int index, const TrackKey &key);
     void recordHistory();
     void loadQueue();
     void restoreLastSong();
     void sleepEnd();
-    int rowFor(int index, const QString &path) const;
+    int rowFor(int index, const TrackKey &key) const;
     void setMusicHash(const QString &hash);
     void setMusicSource(int source);
     void setLocalLyricsRequestPath(const QString &path);
@@ -235,6 +236,7 @@ private:
         QUrl remoteUrl;
         QVariantMap headers;
         StartSourceFn start;
+        QString trackPath;
     };
     // 当前曲目的会话：QPointer 防悬挂；代数每次新会话递增，供回调丢弃切歌竞态下的过期事件
     QPointer<StreamCacheSession> m_streamSession;

@@ -4,8 +4,10 @@
 #include "ipc/IpcClient.h"
 #include "ipc/IpcProtocol.h"
 #include "platform/hotkeys/GlobalShortcutManager.h"
+#include "playback/Playback.h"
 
 #include <QCborValue>
+#include <QDir>
 #include <QFileInfo>
 #include <QQmlEngine>
 #include <QScopedValueRollback>
@@ -80,6 +82,9 @@ Config::Config(QObject *parent)
 #undef QUE_MUSIC_STREAM_CACHE_LOAD
     // 上限加载后同样收敛到合法区间，防御手改配置文件产生的越界值
     m_streamCacheLimitMb = qBound(128, m_streamCacheLimitMb, 16384);
+    // 旧版在 Unix 上可能保存了丢失首个斜杠的相对路径，不能按进程工作目录解释。
+    if (!QDir::isAbsolutePath(m_streamCacheDir))
+        m_streamCacheDir.clear();
 
     // 兼容旧版 LastMedia 记录；没有 hash 就不迁移，省去无意义的读取
     if (m_lastSongHash.isEmpty()) {
@@ -156,6 +161,27 @@ QString Config::streamCacheDir() const
     return m_streamCacheDir.isEmpty() ? defaultDir : m_streamCacheDir;
 }
 
+QString Config::streamCacheStorageDir() const
+{
+    // 默认目录已专用。自定义目录只操作其下的专用子目录，旧版混放的文件保持原样。
+    return m_streamCacheDir.isEmpty() ? streamCacheDir()
+                                      : QDir(m_streamCacheDir).filePath(QStringLiteral("QueMusic-StreamCache"));
+}
+
+bool Config::selectStreamCacheFolder(const QUrl &folder)
+{
+    const QString path = folder.toLocalFile();
+    if (!QDir::isAbsolutePath(path) || !QFileInfo(path).isDir())
+        return false;
+    const QString storage = QDir(path).filePath(QStringLiteral("QueMusic-StreamCache"));
+    if (QFileInfo(storage).isSymLink() || QFileInfo(storage).isJunction() || !QDir().mkpath(storage)
+        || !QFileInfo(storage).isWritable())
+        return false;
+    set_streamCacheDir(QDir::cleanPath(path));
+    refreshStreamCacheUsage();
+    return true;
+}
+
 void Config::set_streamCacheEnabled(bool enabled)
 {
     if (m_streamCacheEnabled == enabled)
@@ -182,6 +208,8 @@ void Config::set_streamCacheLimitMb(int limitMb)
 
 void Config::set_streamCacheDir(const QString &dir)
 {
+    if (!dir.isEmpty() && !QDir::isAbsolutePath(dir))
+        return;
     if (m_streamCacheDir == dir)
         return;
     m_streamCacheDir = dir;
@@ -217,36 +245,40 @@ QVariantList Config::osHotkeyActions() const
     return out;
 }
 
-// 「在线音乐缓存」占用查询/清除：阻塞式 call（用法同 main.cpp AppHello），仅 UI 进程执行
+// 「在线音乐缓存」占用查询/清除：UiClient 经 IPC；单进程直接读缓存管理器
 void Config::refreshStreamCacheUsage()
 {
-    if (!isUiClient())
-        return;
-    const auto result = IpcClient::instance()->call(
-        IpcMethod::StreamCacheManage,
-        {{QStringLiteral("action"), QStringLiteral("usage")}},
-        2000);
-    // 查询失败/超时时保持 -1（UI 显示 "--"），避免误报成 0
-    m_streamCacheUsageBytes = result.ok
-                                  ? static_cast<qint64>(result.payload.value(QStringLiteral("usageBytes")).toInteger())
-                                  : -1;
+    if (isUiClient()) {
+        const auto result = IpcClient::instance()->call(
+            IpcMethod::StreamCacheManage,
+            {{QStringLiteral("action"), QStringLiteral("usage")}},
+            2000);
+        // 查询失败/超时时保持 -1（UI 显示 "--"），避免误报成 0
+        m_streamCacheUsageBytes =
+            result.ok
+                ? static_cast<qint64>(result.payload.value(QStringLiteral("usageBytes")).toInteger())
+                : -1;
+    } else {
+        auto *playback = Playback::instance();
+        m_streamCacheUsageBytes = playback && playback->streamCacheManager()
+                                      ? playback->streamCacheManager()->cacheUsageBytes()
+                                      : -1;
+    }
     emit streamCacheUsageChanged();
 }
 
-void Config::clearStreamCache()
+bool Config::clearStreamCache()
 {
-    if (!isUiClient())
-        return;
-    const auto result = IpcClient::instance()->call(
-        IpcMethod::StreamCacheManage,
-        {{QStringLiteral("action"), QStringLiteral("clear")}},
-        2000);
-    if (!result.ok)
-        return;
-    m_streamCacheUsageBytes = 0;
-    emit streamCacheUsageChanged();
-    // 清除成功后再查一次，让占用显示回到真实值
+    bool ok = false;
+    if (isUiClient()) {
+        const auto result = IpcClient::instance()->call(
+            IpcMethod::StreamCacheManage, {{QStringLiteral("action"), QStringLiteral("clear")}}, 2000);
+        ok = result.ok && result.payload.value(QStringLiteral("ok")).toBool();
+    } else if (auto *playback = Playback::instance(); playback && playback->streamCacheManager()) {
+        ok = playback->streamCacheManager()->clearCache();
+    }
     refreshStreamCacheUsage();
+    return ok;
 }
 
 void Config::persistOrForwardOption(const char *key, const QVariant &value)

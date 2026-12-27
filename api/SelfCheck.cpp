@@ -9,14 +9,38 @@
 #include "LyricTimeline.h"
 #include "MusicSource.h"
 #include "OnlineListModel.h"
+#include "PlaybackCoordinator.h"
 #include "PlaybackCursor.h"
 #include "QualityHashCache.h"
+#include "SearchRequests.h"
+#include "audio/AudioDsp.h"
+#include "audio/FfmpegDecoder.h"
+#include "module/StreamCacheManager.h"
 
 #include <QByteArray>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QMetaObject>
 #include <QModelIndex>
 #include <QSet>
+#include <QTemporaryDir>
+#include <QTemporaryFile>
+#include <QtEndian>
+
+#include <cerrno>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavformat/avio.h>
+#include <libavutil/error.h>
+#include <libavutil/mem.h>
+}
 
 namespace {
 
@@ -278,6 +302,237 @@ QVector<QueueTrack> cursorTracks(int count)
     return tracks;
 }
 
+void checkFfmpegDecoder(Report &report)
+{
+    constexpr int inputRate = 8000;
+    constexpr int inputSamples = inputRate; // 1 秒
+    QByteArray pcm(inputSamples * 2, '\0');
+    for (int i = 0; i < inputSamples; ++i) {
+        const qint16 sample = qint16(qRound(12000.0 * qSin(2.0 * 3.141592653589793 * 440.0 * i / inputRate)));
+        qToLittleEndian(sample, pcm.data() + i * 2);
+    }
+    QByteArray wav("RIFF");
+    auto put32 = [&wav](quint32 v) {
+        char b[4];
+        qToLittleEndian(v, b);
+        wav.append(b, 4);
+    };
+    auto put16 = [&wav](quint16 v) {
+        char b[2];
+        qToLittleEndian(v, b);
+        wav.append(b, 2);
+    };
+    put32(36u + quint32(pcm.size()));
+    wav.append("WAVEfmt ");
+    put32(16);
+    put16(1);            // PCM
+    put16(1);            // mono
+    put32(inputRate);
+    put32(inputRate * 2); // byte rate
+    put16(2);            // block align
+    put16(16);           // bits per sample
+    wav.append("data");
+    put32(quint32(pcm.size()));
+    wav.append(pcm);
+
+    QTemporaryFile file(QDir::tempPath() + QStringLiteral("/quemusic-selfcheck-XXXXXX.wav"));
+    if (!file.open()) {
+        report.check(false, "ffmpeg decoder: temp file", file.errorString());
+        return;
+    }
+    file.write(wav);
+    file.flush();
+
+    FfmpegDecoder decoder;
+    QString error;
+    const bool opened = decoder.open(file.fileName(), &error);
+    report.check(opened, "ffmpeg decoder open", error);
+    if (!opened)
+        return;
+    decoder.setTargetFormat(48000, 2);
+
+    std::vector<float> buffer(1024 * 2);
+    qint64 frames = 0;
+    bool earlyEnd = false;
+    for (int guard = 0; guard < 10000; ++guard) {
+        const int got = decoder.readFrames(buffer.data(), 1024);
+        if (got < 0) {
+            report.check(false, "ffmpeg decoder read", QStringLiteral("returned -1"));
+            return;
+        }
+        if (got == 0)
+            break;
+        frames += got;
+        if (frames < 40000 && decoder.atEnd())
+            earlyEnd = true;
+    }
+    report.check(!earlyEnd, "ffmpeg decoder natural end waits for all frames");
+    report.check(frames > 47000 && frames < 49000,
+                 "ffmpeg decoder duration", QStringLiteral("frames=%1").arg(frames));
+    report.check(decoder.atEnd(), "ffmpeg decoder reports true EOF");
+
+    decoder.seekTo(0);
+    report.check(!decoder.atEnd(), "ffmpeg decoder seek clears EOF");
+    report.check(decoder.readFrames(buffer.data(), 1024) > 0, "ffmpeg decoder read after seek");
+
+    // 回归：自定义流中途失败时，FFmpeg 必须把 AVERROR(EIO) 暴露为错误而不是 AVERROR_EOF，
+    // 否则 AudioEngine 会把读流错误当成“自然播完”并自动切到下一首。
+    {
+        struct FaultIo {
+            QByteArray data;
+            qint64 pos = 0;
+            qint64 failAt = 0;
+        } io;
+        io.data = wav;
+        io.failAt = qMin<qint64>(wav.size(), 12000);
+        auto readCb = +[](void *opaque, uint8_t *dst, int size) -> int {
+            auto *g = static_cast<FaultIo *>(opaque);
+            if (g->pos >= g->failAt)
+                return AVERROR(EIO);
+            const qint64 remain = qMin<qint64>(g->failAt - g->pos, size);
+            const int take = int(qMin<qint64>(remain, g->data.size() - g->pos));
+            if (take <= 0)
+                return AVERROR(EIO);
+            std::memcpy(dst, g->data.constData() + g->pos, size_t(take));
+            g->pos += take;
+            return take;
+        };
+        auto seekCb = +[](void *opaque, int64_t offset, int whence) -> int64_t {
+            auto *g = static_cast<FaultIo *>(opaque);
+            if (whence == AVSEEK_SIZE)
+                return g->data.size();
+            qint64 target = 0;
+            if ((whence & ~AVSEEK_FORCE) == SEEK_SET)
+                target = offset;
+            else if ((whence & ~AVSEEK_FORCE) == SEEK_CUR)
+                target = g->pos + offset;
+            else if ((whence & ~AVSEEK_FORCE) == SEEK_END)
+                target = g->data.size() + offset;
+            else
+                return AVERROR(EINVAL);
+            if (target < 0)
+                return AVERROR(EINVAL);
+            g->pos = target;
+            return target;
+        };
+        unsigned char *buf = static_cast<unsigned char *>(av_malloc(4096));
+        AVIOContext *avio = avio_alloc_context(buf, 4096, 0, &io, readCb, nullptr, seekCb);
+        AVFormatContext *fmt = avformat_alloc_context();
+        fmt->pb = avio;
+        fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+        const bool fmtOpened = avformat_open_input(&fmt, "fault.wav", nullptr, nullptr) >= 0;
+        report.check(fmtOpened, "ffmpeg fault-injection stream open");
+        if (fmtOpened) {
+            int lastRead = 0;
+            AVPacket *pkt = av_packet_alloc();
+            for (int i = 0; i < 10000; ++i) {
+                const int r = av_read_frame(fmt, pkt);
+                if (r < 0) { lastRead = r; break; }
+                av_packet_unref(pkt);
+            }
+            report.check(lastRead == AVERROR(EIO), "ffmpeg fault-injection returns EIO not EOF");
+            av_packet_free(&pkt);
+            avformat_close_input(&fmt);
+        } else if (fmt) {
+            avformat_close_input(&fmt);
+        }
+        if (avio) {
+            av_freep(&avio->buffer);
+            avio_context_free(&avio);
+        }
+    }
+}
+
+void checkStreamCache(Report &report)
+{
+    QTemporaryDir tmp;
+    report.check(tmp.isValid(), "stream cache temporary directory");
+    if (!tmp.isValid())
+        return;
+
+    StreamCacheManager cache;
+    cache.setCacheDir(tmp.path());
+    const auto seed = [](const QString &path, int size) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.resize(size);
+    };
+    const auto key = [](const QByteArray &id) {
+        return QString::fromLatin1(QCryptographicHash::hash("id:" + id, QCryptographicHash::Sha1).toHex());
+    };
+    const QString music = tmp.filePath("original.wav");
+    const QString other = tmp.filePath("other.part");
+    const QString track = tmp.filePath(key("track") + ".mp3");
+    const QString partial = tmp.filePath(key("skipped") + ".part");
+    if (!seed(music, 128) || !seed(other, 64) || !seed(track, 16) || !seed(partial, 32)) {
+        report.check(false, "stream cache seed files");
+        return;
+    }
+
+    report.check(cache.cacheUsageBytes() == 48, "stream cache counts only managed files");
+    cache.setLimitBytes(16);
+    // 命中预置文件，不依赖外部音源。
+    const QUrl url(QStringLiteral("http://127.0.0.1:1/track.mp3"));
+    auto *first = cache.obtain(url, {}, "track");
+    auto *second = cache.obtain(url, {}, "track");
+    report.check(first && first == second && first->complete(), "stream cache shared active hit");
+    report.check(!QFile::exists(partial) && QFile::exists(music) && QFile::exists(other),
+                 "stream cache evicts only idle cache entries");
+    report.check(cache.clearCache(), "stream cache clear");
+    cache.release(first);
+    report.check(QFile::exists(track), "stream cache keeps active file");
+    cache.release(second);
+    report.check(!QFile::exists(track) && QFile::exists(music) && QFile::exists(other),
+                 "stream cache deferred clear preserves unrelated files");
+
+    if (!seed(track, 8)) {
+        report.check(false, "stream cache replace file");
+        return;
+    }
+    auto *again = cache.obtain(url, {}, "track");
+    report.check(again && again->complete() && again->totalBytes() == 8,
+                 "stream cache rechecks disk after release");
+    cache.release(again);
+    report.check(cache.clearCache() && !QFile::exists(track) && QFile::exists(music)
+                 && QFile::exists(other), "stream cache clears only owned files");
+}
+
+void checkSearchRequests(Report &report)
+{
+    SearchRequests requests;
+    const auto args = [](const QString &keyword, int page = 1) {
+        return QVariantMap{{ApiArg::Keyword, keyword}, {ApiArg::Page, page}};
+    };
+    report.check(requests.submit(ApiAction::SearchSongs, args("old"), 0).has_value(),
+                 "dispatch initial search");
+    report.check(!requests.submit(ApiAction::SearchSongs, args("latest"), 0),
+                 "serialize searches for the same provider and action");
+    const auto old = requests.complete(ApiAction::SearchSongs, 0);
+    report.check(old && !old->current && old->followUp
+                 && old->followUp->args.value(ApiArg::Keyword).toString() == QLatin1String("latest"),
+                 "discard old results and dispatch latest search");
+
+    report.check(requests.submit(ApiAction::SearchMvs, args("latest"), 0).has_value(),
+                 "new search tab can dispatch while old tab is pending");
+    const auto mv = requests.complete(ApiAction::SearchMvs, 0);
+    const auto song = requests.complete(ApiAction::SearchSongs, 0);
+    report.check(mv && mv->current && song && !song->current,
+                 "song results cannot arrive in an active MV search");
+    report.check(!requests.submit(ApiAction::SearchMvs, args("old", 2), 0)
+                 && requests.submit(ApiAction::SearchMvs, args("latest", 2), 0),
+                 "pagination belongs to the active query");
+}
+
+void checkAudioDspLimiter(Report &report)
+{
+    AudioDsp dsp;
+    dsp.prepare(48000.0);
+    dsp.setLimiter(true, -12.0);
+    std::vector<float> samples(4096, 1.0f);
+    dsp.process(samples.data(), int(samples.size()), 1);
+    report.check(samples.back() < 0.4f, "dsp limiter threshold applies",
+                 QStringLiteral("sample=%1").arg(samples.back()));
+}
+
 void checkPlaybackCursor(Report &report)
 {
     // 列表模式：上一首/下一首按队列下标走
@@ -355,6 +610,134 @@ void checkPlaybackCursor(Report &report)
     }
 }
 
+void checkPlaybackRequests(QualityHashCache *cache, Report &report)
+{
+    if (!cache)
+        return;
+
+    PlaybackCoordinator coordinator(cache);
+    QStringList played;
+    QStringList downloads;
+    QStringList shownLyrics;
+    int failures = 0;
+    QObject::connect(&coordinator, &PlaybackCoordinator::urlplay, &coordinator,
+                     [&](auto, auto, auto, auto, auto, const QString &hash, int) { played.append(hash); });
+    QObject::connect(&coordinator, &PlaybackCoordinator::downloadRequested, &coordinator,
+                     [&](auto, const QString &name, auto) { downloads.append(name); });
+    QObject::connect(&coordinator, &PlaybackCoordinator::lyricsReady, &coordinator,
+                     [&](const QVariantList &lyrics, auto) {
+                         shownLyrics.append(lyrics.value(0).toMap().value("text").toString());
+                     });
+    QObject::connect(&coordinator, &PlaybackCoordinator::playFailed, &coordinator,
+                     [&](auto, int) { ++failures; });
+
+    const int source = ApiSource::Netease;
+    auto info = [](const QString &hash, int type, bool available = true) {
+        return QVariantMap{{"hash", hash}, {"type", type}, {"fileName", hash},
+                           {"url", available ? QStringLiteral("file:///sample.mp3") : QString()}};
+    };
+    auto lyrics = [](const QString &hash) {
+        return QVariantMap{{"hash", hash}, {"info", QVariantList{QVariantMap{{"text", hash}}}}};
+    };
+
+    coordinator.beginPlay("playing", source);
+    coordinator.handleMusicInfo(info("playing", 0), source);
+    coordinator.handleMusicInfo(info("playing", 1, false), source);
+    coordinator.handleLyricInfo(lyrics("playing"), source);
+    for (int i = 0; i < 34; ++i)
+        coordinator.handleMusicInfo(info(QString::number(i), 1), source);
+    for (int i = 0; i < 34; ++i)
+        coordinator.handleLyricInfo(lyrics(QString::number(i)), source);
+    report.check(shownLyrics == QStringList{"playing"}, "download lyrics stay off playback");
+    report.check(failures == 0, "download failure stays off playback");
+    report.check(downloads.size() == 34, "delayed lyrics preserve all download tasks");
+
+    coordinator.expectPlaybackLyrics("shared", source);
+    coordinator.handleMusicInfo(info("shared", 1), source);
+    coordinator.handleLyricInfo(lyrics("shared"), ApiSource::Spotify);
+    coordinator.beginPlay("next", source);
+    report.check(downloads.size() == 34, "download lyrics match source");
+    coordinator.handleLyricInfo(lyrics("shared"), source);
+    report.check(downloads.size() == 35 && shownLyrics == QStringList{"playing"},
+                 "expired playback lyrics still finish matching download");
+
+    const int plugin = ApiSource::PluginBase;
+    coordinator.setSourcePlugins({plugin, plugin + 1});
+    auto pluginResult = info("same-track", 0);
+    const int expired = coordinator.beginPlay("same-track", source);
+    coordinator.handleMusicInfo(info("same-track", 0, false), source);
+    coordinator.invalidate();
+    const int active = coordinator.beginPlay("same-track", source);
+    coordinator.handleMusicInfo(info("same-track", 0, false), source);
+    pluginResult.insert(ApiArg::PlayRequest, expired);
+    coordinator.handleMusicInfo(pluginResult, plugin);
+    report.check(played.size() == 1, "stale plugin result for same song discarded");
+    pluginResult.insert(ApiArg::PlayRequest, active);
+    coordinator.handleMusicInfo(pluginResult, plugin);
+    coordinator.handleMusicInfo(pluginResult, plugin + 1);
+    report.check(played.size() == 2, "only one plugin result starts playback");
+
+    coordinator.setSourcePlugins({});
+    QObject::connect(&coordinator, &PlaybackCoordinator::lowQualityRequested, &coordinator,
+                     [&coordinator](auto, int) { coordinator.expectPlayHash("standard"); });
+    coordinator.beginPlay("high-quality", ApiSource::Kugou);
+    coordinator.handleMusicInfo(info("high-quality", 0, false), ApiSource::Kugou);
+    coordinator.handleMusicInfo(info("high-quality", 0), ApiSource::Kugou);
+    coordinator.handleMusicInfo(info("standard", 0), ApiSource::Kugou);
+    report.check(played.size() == 3 && played.last() == QStringLiteral("standard"),
+                 "only current quality request can resolve playback");
+
+    // 回归：主音源取址失败后，内置试听回退链必须携带歌曲元数据，
+    // 且插件失败详情要进入提示，而不是笼统显示“启用音源插件”。
+    {
+        PlaybackCoordinator chain(cache);
+        QVariantMap lastRequest;
+        QStringList chainWarnings;
+        int chainFailures = 0;
+        QObject::connect(&chain, &PlaybackCoordinator::searchRequested, &chain,
+                         [&](const QString &action, const QVariantMap &args, int) {
+                             if (action == ApiAction::MusicInfo)
+                                 lastRequest = args;
+                         });
+        QObject::connect(&chain, &PlaybackCoordinator::warned, &chain,
+                         [&](const QString &text, int) { chainWarnings.append(text); });
+        QObject::connect(&chain, &PlaybackCoordinator::playFailed, &chain,
+                         [&](auto, int) { ++chainFailures; });
+        const int lxPlugin = ApiSource::PluginBase + 1234;
+        chain.setSourcePlugins({lxPlugin});
+        const int request = chain.beginPlay("missing-on-kugou", ApiSource::Kugou);
+        QVariantMap base;
+        base.insert("hash", "missing-on-kugou");
+        base.insert("type", 0);
+        base.insert("songName", "测试歌曲");
+        base.insert("author_name", "测试歌手");
+        base.insert("album_name", "测试专辑");
+        base.insert("timeLength", 245);
+        chain.handleMusicInfo(base, ApiSource::Kugou);
+        report.check(lastRequest.value("songName").toString() == QStringLiteral("测试歌曲")
+                         && lastRequest.value("author_name").toString() == QStringLiteral("测试歌手")
+                         && lastRequest.value("albumName").toString() == QStringLiteral("测试专辑")
+                         && lastRequest.value("timeLength").toInt() == 245,
+                     "source chain forwards song metadata to plugin");
+        report.check(lastRequest.value(ApiArg::PlayRequest).toInt() == request,
+                     "source chain tags plugin request with play generation");
+        QVariantMap pluginError;
+        pluginError.insert("hash", "missing-on-kugou");
+        pluginError.insert("type", 0);
+        pluginError.insert("error", -2);
+        pluginError.insert("message", QStringLiteral("后端聚合失败: upstream HTTP 404"));
+        pluginError.insert(ApiArg::PlayRequest, request);
+        chain.handleMusicInfo(pluginError, lxPlugin);
+        chain.handleMusicInfo(base, ApiSource::Kugou);
+        chain.handleMusicInfo(base, ApiSource::Kugou);
+        report.check(chainFailures == 1, "failed source chain emits one play failure");
+        report.check(!chainWarnings.isEmpty()
+                         && chainWarnings.last().contains(QStringLiteral("音源插件已启用"))
+                         && chainWarnings.last().contains(QStringLiteral("upstream HTTP 404")),
+                     "enabled plugin failure reports actionable detail");
+    }
+}
+
 } // namespace
 
 QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
@@ -369,14 +752,19 @@ QVariantMap ApiSelfCheck::run(const SelfCheckContext &context)
     checkRouter(context, report);
     checkDispatch(report);
     checkLyrics(report);
+    checkFfmpegDecoder(report);
+    checkStreamCache(report);
+    checkSearchRequests(report);
+    checkAudioDspLimiter(report);
     checkPlaybackCursor(report);
+    checkPlaybackRequests(context.qualityCache, report);
 
     if (context.qualityCache) {
         const QString probe = "__quemusic_selfcheck__";
         for (int quality = 0; quality <= 3; ++quality)
             report.check(context.qualityCache->resolve(probe, quality) == probe,
                          "quality cache passthrough");
-        report.check(context.qualityCache->baseOf(probe) == probe,
+        report.check(context.qualityCache->baseOf(probe, ApiSource::Kugou) == probe,
                      "quality cache base passthrough");
     } else {
         report.check(false, "quality cache missing");

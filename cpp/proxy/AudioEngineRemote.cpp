@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 QueMusic Contributors
-//
 #include "AudioEngineRemote.h"
 
 #include "audio/AudioDsp.h"
@@ -20,16 +19,6 @@ constexpr int kInterpIntervalMs = 60;
 bool doubleEqual(double a, double b)
 {
     return std::abs(a - b) <= 1e-6;
-}
-
-int normalizePeriodFramesRemote(int frames)
-{
-    if (frames <= 0)
-        return 0;
-    int clamped = 256;
-    while (clamped < 4096 && clamped < frames)
-        clamped *= 2;
-    return clamped;
 }
 
 } // namespace
@@ -367,57 +356,10 @@ void AudioEngineRemote::applyPositionTick(const QCborMap &payload)
     if (!m_engine)
         return;
 
-    bool durationDirty = false;
-    bool rateDirty = false;
-    bool stateDirty = false;
-    bool playingDirty = false;
-
-    if (payload.contains(QStringLiteral("duration"))) {
-        const qint64 newDur = qMax<qint64>(0, payload.value(QStringLiteral("duration")).toInteger(0));
-        if (m_engine->m_durationMs != newDur) {
-            m_engine->m_durationMs = newDur;
-            durationDirty = true;
-        }
-    }
-
-    if (payload.contains(QStringLiteral("playbackRate"))) {
-        const qreal newRate = qBound(0.25, payload.value(QStringLiteral("playbackRate")).toDouble(1.0), 4.0);
-        if (!doubleEqual(m_engine->m_playbackRate, newRate)) {
-            m_engine->m_playbackRate = newRate;
-            rateDirty = true;
-        }
-    }
-
-    if (payload.contains(QStringLiteral("playing"))) {
-        const bool isPlaying = payload.value(QStringLiteral("playing")).toBool(false);
-        const AudioEngine::PlaybackState oldState = m_engine->m_playbackState;
-        AudioEngine::PlaybackState newState = oldState;
-        if (isPlaying)
-            newState = AudioEngine::PlayingState;
-        else if (oldState == AudioEngine::PlayingState)
-            newState = AudioEngine::PausedState;
-
-        if (newState != oldState) {
-            m_engine->m_playbackState = newState;
-            stateDirty = true;
-            playingDirty = ((oldState == AudioEngine::PlayingState) != (newState == AudioEngine::PlayingState));
-        }
-    }
-
     const qint64 newPos = payload.value(QStringLiteral("position")).toInteger(m_anchorPosMs);
     updateAnchor(newPos);
     m_lastEmittedPosMs = m_anchorPosMs;
-
     syncInterpTimer();
-
-    if (durationDirty)
-        emit m_engine->durationChanged();
-    if (rateDirty)
-        emit m_engine->playbackRateChanged();
-    if (stateDirty)
-        emit m_engine->playbackStateChanged();
-    if (playingDirty)
-        emit m_engine->playingChanged();
     emit m_engine->positionChanged();
 }
 
@@ -571,11 +513,10 @@ void AudioEngineRemote::applyDevices(const QCborMap &payload)
             formatDirty = true;
     }
 
-    if (payload.contains(QStringLiteral("periodFrames"))) {
-        const int frames = normalizePeriodFramesRemote(
-            int(payload.value(QStringLiteral("periodFrames")).toInteger(0)));
-        if (m_engine->m_periodFrames != frames) {
-            m_engine->m_periodFrames = frames;
+    if (payload.contains(QStringLiteral("bufferMs"))) {
+        const int ms = int(payload.value(QStringLiteral("bufferMs")).toInteger(50));
+        if (m_engine->m_bufferMs != ms) {
+            m_engine->m_bufferMs = ms;
             formatDirty = true;
         }
     }
@@ -900,17 +841,17 @@ void AudioEngineRemote::setOutputSampleRate(int rate)
     IpcClient::instance()->notify(IpcMethod::AudioSetOutputSampleRate, {{QStringLiteral("rate"), clamped}});
 }
 
-void AudioEngineRemote::setPeriodFrames(int frames)
+void AudioEngineRemote::setBufferMs(int ms)
 {
     if (!m_engine)
         return;
-    const int normalized = normalizePeriodFramesRemote(frames);
-    if (m_engine->m_periodFrames == normalized)
+    const int clamped = ms <= 0 ? 50 : qBound(10, ms, 100);
+    if (m_engine->m_bufferMs == clamped)
         return;
-    m_engine->m_periodFrames = normalized;
+    m_engine->m_bufferMs = clamped;
     emit m_engine->outputFormatChanged();
 
-    IpcClient::instance()->notify(IpcMethod::AudioSetPeriodFrames, {{QStringLiteral("frames"), normalized}});
+    IpcClient::instance()->notify(IpcMethod::AudioSetBufferMs, {{QStringLiteral("ms"), clamped}});
 }
 
 void AudioEngineRemote::setDspEnabled(bool on)

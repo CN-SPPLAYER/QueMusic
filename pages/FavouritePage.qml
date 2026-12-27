@@ -441,7 +441,7 @@ Item {
                 toolText1: "\uf0c8"
 
                 function addToQueue(e: var): void {
-                    if (Options.queue.indexOfPath(e.path) !== -1) return
+                    if (Options.queue.indexOfTrack(e.path, e.source) !== -1) return
                     Options.queue.append({ name: e.title, path: e.path, artist: e.artist, source: e.source })
                     Options.warned("已加入播放列表", 1)
                 }
