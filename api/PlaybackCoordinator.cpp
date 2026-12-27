@@ -77,6 +77,12 @@ void PlaybackCoordinator::handleMusicInfo(const QVariantMap &data, int source)
     const QString playHash = data.value("hash").toString();
     const QString playUrl = ApiCommon::firstNonEmpty(data, {"url", "backup_url"});
     const bool fromPlugin = source >= ApiSource::PluginBase;
+    qWarning() << "[diag] handleMusicInfo source" << source << "type" << type
+               << "hash" << playHash.left(8) << "url" << !playUrl.isEmpty()
+               << "fromPlugin" << fromPlugin << "stale" << isStalePlayResponse(playHash, source)
+               << "chainActive" << m_chainActive << "chainLow" << m_chainLow
+               << "plugins" << m_sourcePlugins << "playHash" << m_playHash.left(8)
+               << "playSource" << m_playSource;
 
     if (type == 0 && !fromPlugin && isStalePlayResponse(playHash, source))
         return;
@@ -203,6 +209,7 @@ void PlaybackCoordinator::startChain(const QVariantMap &data, const QString &has
         if (id > 0)
             m_chainPending.insert(id);
     }
+    qWarning() << "[diag] startChain plugins" << m_sourcePlugins << "pending" << m_chainPending;
     if (m_chainPending.isEmpty()) {
         finishChain();
         return;
@@ -241,6 +248,8 @@ void PlaybackCoordinator::stopChain()
 void PlaybackCoordinator::finishChain()
 {
     stopChain();
+    qWarning() << "[diag] finishChain low" << m_chainLow << "trial" << !m_chainTrialUrl.isEmpty()
+               << "plugins" << m_sourcePlugins;
     if (!m_chainLow) {
         m_chainLow = true;
         emit lowQualityRequested(m_chainHash, m_chainSource);
@@ -298,8 +307,9 @@ void PlaybackCoordinator::failPlay(const QVariantMap &data, const QString &hash,
         if (!pluginDetail.isEmpty())
             message += QStringLiteral("：") + pluginDetail;
     }
-    qDebug() << "[api] 无法播放:" << message << "hash:" << hash.left(8)
-             << "pluginsEnabled:" << pluginsEnabled << "pluginDetail:" << pluginDetail;
+    qWarning() << "[diag] failPlay message" << message << "hash:" << hash.left(8)
+               << "pluginsEnabled:" << pluginsEnabled << "loaded:" << m_loadedPlugins
+               << "pluginDetail:" << pluginDetail;
     emit playFailed(m_qualityCache->baseOf(hash), source);
     emit warned(message, 2);
 }

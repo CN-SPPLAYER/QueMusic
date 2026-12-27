@@ -456,6 +456,7 @@ void ScriptSourceWorker::drain()
 
 void ScriptSourceWorker::callNow(int source, const QString &action, const QVariantMap &args)
 {
+    qWarning() << "[diag] callNow source" << source << "action" << action;
     Entry *entry = find(source);
     if (!entry) {
         emit result(action, QVariantMap{
