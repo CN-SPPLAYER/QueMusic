@@ -4,11 +4,13 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QList>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -22,6 +24,8 @@
 #include <cryptopp/integer.h>
 #include <cryptopp/modes.h>
 #include <cryptopp/rsa.h>
+
+#include <zlib.h>
 
 #include <cstring>
 #include <utility>
@@ -53,6 +57,9 @@ const char *const kLxPrelude = R"LX(
   var result = null;
   var timerSeq = 1;
   var timers = [];
+  var httpSeq = 1;
+  var httpCallbacks = Object.create(null);
+  var httpCancelled = Object.create(null);
   function errText(e) { return e && e.message ? String(e.message) : String(e); }
   function request(url, options, callback) {
     options = options || {};
@@ -75,13 +82,27 @@ const char *const kLxPrelude = R"LX(
         if (Object.prototype.hasOwnProperty.call(options.form, f)) payload.form[f] = String(options.form[f]);
       }
     }
-    var res;
-    try {
-      res = JSON.parse(__lx_http(String(url), JSON.stringify(payload)));
-    } catch (e) {
-      res = { ok: false, error: errText(e) };
+    if (options.formData && typeof options.formData === 'object') {
+      payload.form = payload.form || {};
+      for (var fd in options.formData) {
+        if (Object.prototype.hasOwnProperty.call(options.formData, fd)) payload.form[fd] = String(options.formData[fd]);
+      }
     }
-    if (!callback) return function () {};
+    var id = httpSeq++;
+    if (typeof callback === 'function') httpCallbacks[id] = callback;
+    __lx_http_start(id, String(url), JSON.stringify(payload));
+    return function () {
+      httpCancelled[id] = true;
+      delete httpCallbacks[id];
+      __lx_http_cancel(id);
+    };
+  }
+  globalThis.__lx_http_deliver = function (id, resJson) {
+    var cb = httpCallbacks[id];
+    delete httpCallbacks[id];
+    if (!cb || httpCancelled[id]) return;
+    var res;
+    try { res = JSON.parse(resJson); } catch (e) { res = { ok: false, error: errText(e) }; }
     var err = null, resp = null, body = null;
     if (!res.ok) {
       err = new Error(res.error || 'request failed');
@@ -89,20 +110,20 @@ const char *const kLxPrelude = R"LX(
     } else {
       var raw = typeof res.raw === 'string' ? res.raw : '';
       var parsed = raw;
-      if (raw) { try { parsed = JSON.parse(raw); } catch (e2) {} }
+      if (raw) { try { parsed = JSON.parse(raw); } catch (e2) { parsed = raw; } }
       body = parsed;
+      var rawBuf = LxBuffer.from(raw, 'utf8');
       resp = {
         statusCode: res.statusCode,
         statusMessage: res.statusMessage || '',
         headers: res.headers || {},
-        bytes: raw.length,
-        raw: raw,
+        bytes: rawBuf.length,
+        raw: rawBuf,
         body: body
       };
     }
-    try { callback.call(null, err, resp, body); } catch (e3) { __lx_log('callback error: ' + errText(e3)); }
-    return function () {};
-  }
+    try { cb.call(lx, err, resp, body); } catch (e3) { __lx_log('callback error: ' + errText(e3)); }
+  };
   lx.request = request;
   lx.on = function (name, handler) {
     if (name === lx.EVENT_NAMES.request) requestHandler = handler;
@@ -260,6 +281,18 @@ const char *const kLxPrelude = R"LX(
         var out = lxThrowIfError(__lx_rsa_encrypt(lxHexOf(lxBytesOf(data)), String(key)));
         return lxBytesFromHex(out);
       }
+    },
+    zlib: {
+      inflate: function (data) {
+        return Promise.resolve().then(function () {
+          return lxBytesFromHex(lxThrowIfError(__lx_zlib_inflate(lxHexOf(lxBytesOf(data)))));
+        });
+      },
+      deflate: function (data) {
+        return Promise.resolve().then(function () {
+          return lxBytesFromHex(lxThrowIfError(__lx_zlib_deflate(lxHexOf(lxBytesOf(data)))));
+        });
+      }
     }
   };
   globalThis.Buffer = LxBuffer;
@@ -354,6 +387,15 @@ LxSourceEngine::~LxSourceEngine()
 
 void LxSourceEngine::dispose()
 {
+    for (HttpPending *pending : std::as_const(m_http)) {
+        if (pending->reply) {
+            QObject::disconnect(pending->reply, nullptr, nullptr, nullptr);
+            pending->reply->abort();
+            pending->reply->deleteLater();
+        }
+        delete pending;
+    }
+    m_http.clear();
     if (m_context) {
         JS_FreeContext(m_context);
         m_context = nullptr;
@@ -391,7 +433,8 @@ bool LxSourceEngine::load(const QByteArray &script, const QVariantMap &scriptInf
     auto install = [this, global](const char *name, JSCFunction *fn, int length) {
         JS_SetPropertyStr(m_context, global, name, JS_NewCFunction(m_context, fn, name, length));
     };
-    install("__lx_http", nativeHttp, 2);
+    install("__lx_http_start", nativeHttpStart, 3);
+    install("__lx_http_cancel", nativeHttpCancel, 1);
     install("__lx_md5", nativeMd5, 1);
     install("__lx_log", nativeLog, 1);
     install("__lx_hash", nativeHash, 2);
@@ -400,6 +443,8 @@ bool LxSourceEngine::load(const QByteArray &script, const QVariantMap &scriptInf
     install("__lx_rsa_encrypt", nativeRsaEncrypt, 2);
     install("__lx_buf_from", nativeBufFrom, 2);
     install("__lx_buf_to_string", nativeBufToString, 2);
+    install("__lx_zlib_inflate", nativeZlibInflate, 1);
+    install("__lx_zlib_deflate", nativeZlibDeflate, 1);
     const QByteArray infoJson = QJsonDocument(QJsonObject::fromVariantMap(scriptInfo)).toJson(QJsonDocument::Compact);
     JS_SetPropertyStr(m_context, global, "__lx_scriptInfo",
                       JS_NewStringLen(m_context, infoJson.constData(), size_t(infoJson.size())));
@@ -432,8 +477,23 @@ bool LxSourceEngine::load(const QByteArray &script, const QVariantMap &scriptInf
 
     drainJobs();
 
+    // 官方 API 的 lx.request 是异步的：脚本可能在请求回调里才 send(inited)，
+    // 这里驱动事件循环并投递已完成的 HTTP 响应，最多等待 5 秒。
     bool stateOk = false;
-    const QJsonObject state = callJson("__lx_state_json", QString(), &stateOk);
+    QJsonObject state;
+    QElapsedTimer initTimer;
+    initTimer.start();
+    for (;;) {
+        pumpEvents(10);
+        state = callJson("__lx_state_json", QString(), &stateOk);
+        const QJsonValue inited = state.value(QStringLiteral("inited"));
+        if (stateOk && inited.isObject()
+            && state.value(QStringLiteral("hasRequestHandler")).toBool(false))
+            break;
+        if (initTimer.elapsed() >= 5000)
+            break;
+        QThread::msleep(5);
+    }
     const QJsonValue inited = state.value(QStringLiteral("inited"));
     if (!stateOk || !inited.isObject() || !state.value(QStringLiteral("hasRequestHandler")).toBool(false)) {
         if (error)
@@ -488,20 +548,20 @@ bool LxSourceEngine::fetchMusicUrl(const QString &source, const QString &quality
     timer.start();
     bool settled = false;
     while (timer.elapsed() < 30000) {
-        drainJobs();
+        pumpEvents(5);
         if (callBool("__lx_done")) {
             settled = true;
             break;
         }
-        if (callBool("__lx_fire_timers"))
-            continue;
-        if (!callBool("__lx_has_timers")) {
-            if (timer.elapsed() > 500)
+        if (callBool("__lx_fire_timers")) {
+            pumpEvents(0);
+            if (callBool("__lx_done")) {
+                settled = true;
                 break;
-            QThread::msleep(5);
-        } else {
-            QThread::msleep(10);
+            }
+            continue;
         }
+        QThread::msleep(5);
     }
 
     if (!settled) {
@@ -633,21 +693,237 @@ QString LxSourceEngine::takeException()
     return text.isEmpty() ? QStringLiteral("unknown script error") : text;
 }
 
-JSValue LxSourceEngine::nativeHttp(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+namespace {
+
+QString encodeHttpResult(bool ok, int statusCode, const QString &statusMessage,
+                         const QJsonObject &headers, const QString &raw, const QString &error)
+{
+    QJsonObject out;
+    out.insert(QStringLiteral("ok"), ok);
+    out.insert(QStringLiteral("statusCode"), statusCode);
+    out.insert(QStringLiteral("statusMessage"), statusMessage);
+    out.insert(QStringLiteral("headers"), headers);
+    out.insert(QStringLiteral("raw"), raw);
+    if (!error.isEmpty())
+        out.insert(QStringLiteral("error"), error);
+    return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
+}
+
+} // namespace
+
+JSValue LxSourceEngine::nativeHttpStart(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    Q_UNUSED(this_val)
+    auto *self = static_cast<LxSourceEngine *>(JS_GetContextOpaque(ctx));
+    if (!self || argc < 3)
+        return JS_UNDEFINED;
+    int64_t id = 0;
+    JS_ToInt64(ctx, &id, argv[0]);
+    const QString url = jsString(ctx, argv[1]);
+    const QString raw = jsString(ctx, argv[2]);
+    QJsonObject options;
+    if (!raw.isEmpty())
+        options = QJsonDocument::fromJson(raw.toUtf8()).object();
+    self->startHttp(quint64(id), url, options);
+    return JS_UNDEFINED;
+}
+
+JSValue LxSourceEngine::nativeHttpCancel(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     Q_UNUSED(this_val)
     auto *self = static_cast<LxSourceEngine *>(JS_GetContextOpaque(ctx));
     if (!self || argc < 1)
         return JS_UNDEFINED;
-    const QString url = jsString(ctx, argv[0]);
-    QJsonObject options;
-    if (argc > 1) {
-        const QString raw = jsString(ctx, argv[1]);
-        if (!raw.isEmpty())
-            options = QJsonDocument::fromJson(raw.toUtf8()).object();
+    int64_t id = 0;
+    JS_ToInt64(ctx, &id, argv[0]);
+    self->cancelHttp(quint64(id));
+    return JS_UNDEFINED;
+}
+
+void LxSourceEngine::startHttp(quint64 id, const QString &url, const QJsonObject &options)
+{
+    auto failPending = [this, id](const QString &message) {
+        auto *pending = new HttpPending;
+        pending->id = id;
+        pending->done = true;
+        pending->result = encodeHttpResult(false, 0, {}, {}, {}, message);
+        m_http.insert(id, pending);
+    };
+
+    if (!m_network) {
+        failPending(QStringLiteral("network unavailable"));
+        return;
     }
-    const QByteArray result = self->performHttp(url, options).toUtf8();
-    return JS_NewStringLen(ctx, result.constData(), size_t(result.size()));
+    const QUrl requestUrl(url);
+    const QString scheme = requestUrl.scheme().toLower();
+    if (!requestUrl.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https"))) {
+        failPending(QStringLiteral("invalid url"));
+        return;
+    }
+
+    QNetworkRequest request(requestUrl);
+    request.setRawHeader("User-Agent", "lx-music");
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    bool hasContentType = false;
+    const QJsonObject headers = options.value(QStringLiteral("headers")).toObject();
+    for (auto it = headers.begin(); it != headers.end(); ++it) {
+        request.setRawHeader(it.key().toUtf8(), it.value().toString().toUtf8());
+        if (it.key().compare(QStringLiteral("content-type"), Qt::CaseInsensitive) == 0)
+            hasContentType = true;
+    }
+
+    // 官方桌面版 response_timeout 默认 60s，脚本传入时上限同为 60s
+    int timeout = 60000;
+    const QJsonValue timeoutValue = options.value(QStringLiteral("timeout"));
+    if (timeoutValue.isDouble())
+        timeout = timeoutValue.toInt(timeout);
+    timeout = qBound(1000, timeout, 60000);
+    request.setTransferTimeout(timeout);
+
+    const QByteArray method = options.value(QStringLiteral("method")).toString(QStringLiteral("GET"))
+                                  .trimmed().toUpper().toUtf8();
+    QByteArray payload;
+    if (options.contains(QStringLiteral("form"))) {
+        QUrlQuery query;
+        const QJsonObject form = options.value(QStringLiteral("form")).toObject();
+        for (auto it = form.begin(); it != form.end(); ++it)
+            query.addQueryItem(it.key(), it.value().toVariant().toString());
+        payload = query.toString(QUrl::FullyEncoded).toUtf8();
+        if (!hasContentType)
+            request.setHeader(QNetworkRequest::ContentTypeHeader,
+                              QStringLiteral("application/x-www-form-urlencoded"));
+    } else if (options.contains(QStringLiteral("body"))) {
+        const QJsonValue body = options.value(QStringLiteral("body"));
+        if (body.isString()) {
+            payload = body.toString().toUtf8();
+        } else if (body.isObject()) {
+            payload = QJsonDocument(body.toObject()).toJson(QJsonDocument::Compact);
+            if (!hasContentType)
+                request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        } else if (body.isArray()) {
+            payload = QJsonDocument(body.toArray()).toJson(QJsonDocument::Compact);
+            if (!hasContentType)
+                request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        }
+    }
+
+    QNetworkReply *reply = nullptr;
+    if (method == "POST")
+        reply = m_network->post(request, payload);
+    else if (method == "GET" || method.isEmpty())
+        reply = m_network->get(request);
+    else
+        reply = m_network->sendCustomRequest(request, method, payload);
+    if (!reply) {
+        failPending(QStringLiteral("request failed"));
+        return;
+    }
+
+    auto *pending = new HttpPending;
+    pending->id = id;
+    pending->reply = reply;
+    m_http.insert(id, pending);
+    QObject::connect(reply, &QNetworkReply::finished, reply, [this, id]() { finishHttp(id); });
+    if (reply->isFinished())
+        finishHttp(id);
+}
+
+void LxSourceEngine::finishHttp(quint64 id)
+{
+    auto it = m_http.find(id);
+    if (it == m_http.end())
+        return;
+    HttpPending *pending = it.value();
+    if (pending->done)
+        return;
+    QNetworkReply *reply = pending->reply;
+    pending->reply = nullptr;
+    pending->done = true;
+    if (!reply) {
+        pending->result = encodeHttpResult(false, 0, {}, {}, {}, QStringLiteral("request failed"));
+        return;
+    }
+    const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QString statusMessage = reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString();
+    QJsonObject responseHeaders;
+    for (const auto &pair : reply->rawHeaderPairs())
+        responseHeaders.insert(QString::fromLatin1(pair.first).toLower(), QString::fromLatin1(pair.second));
+    const QByteArray data = reply->isOpen() ? reply->readAll() : QByteArray();
+    const QString errorText = reply->errorString();
+    const bool timedOut = reply->error() == QNetworkReply::TimeoutError;
+    reply->deleteLater();
+
+    if (statusCode <= 0) {
+        pending->result = encodeHttpResult(false, 0, {}, {}, {},
+                                           timedOut ? QStringLiteral("请求超时")
+                                                    : (errorText.isEmpty() ? QStringLiteral("请求失败") : errorText));
+    } else if (data.size() > 8 * 1024 * 1024) {
+        pending->result = encodeHttpResult(false, statusCode, statusMessage, {}, {},
+                                           QStringLiteral("响应过大"));
+    } else {
+        pending->result = encodeHttpResult(true, statusCode, statusMessage, responseHeaders,
+                                           QString::fromUtf8(data), {});
+    }
+}
+
+void LxSourceEngine::pumpHttp()
+{
+    if (!m_context || m_http.isEmpty())
+        return;
+    QList<quint64> ready;
+    for (auto it = m_http.cbegin(); it != m_http.cend(); ++it) {
+        if (it.value()->done)
+            ready.append(it.key());
+    }
+    for (quint64 id : ready) {
+        auto it = m_http.find(id);
+        if (it == m_http.end())
+            continue;
+        HttpPending *pending = it.value();
+        m_http.erase(it);
+        if (m_context) {
+            JSValue global = JS_GetGlobalObject(m_context);
+            JSValue deliver = JS_GetPropertyStr(m_context, global, "__lx_http_deliver");
+            JS_FreeValue(m_context, global);
+            if (JS_IsFunction(m_context, deliver)) {
+                JSValue jid = JS_NewInt64(m_context, qint64(id));
+                const QByteArray resultUtf8 = pending->result.toUtf8();
+                JSValue jres = JS_NewStringLen(m_context, resultUtf8.constData(), size_t(resultUtf8.size()));
+                JSValueConst args[2] = {jid, jres};
+                JSValue ret = JS_Call(m_context, deliver, JS_UNDEFINED, 2, args);
+                if (JS_IsException(ret)) {
+                    qWarning() << "[lx-source] http callback failed:" << takeException();
+                    JS_FreeValue(m_context, ret);
+                }
+                JS_FreeValue(m_context, jid);
+                JS_FreeValue(m_context, jres);
+            }
+            JS_FreeValue(m_context, deliver);
+        }
+        delete pending;
+    }
+}
+
+void LxSourceEngine::cancelHttp(quint64 id)
+{
+    auto it = m_http.find(id);
+    if (it == m_http.end())
+        return;
+    HttpPending *pending = it.value();
+    m_http.erase(it);
+    if (pending->reply) {
+        QObject::disconnect(pending->reply, nullptr, nullptr, nullptr);
+        pending->reply->abort();
+        pending->reply->deleteLater();
+    }
+    delete pending;
+}
+
+void LxSourceEngine::pumpEvents(int maxMs)
+{
+    QCoreApplication::processEvents(QEventLoop::AllEvents, maxMs);
+    pumpHttp();
+    drainJobs();
 }
 
 JSValue LxSourceEngine::nativeMd5(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -917,113 +1193,70 @@ JSValue LxSourceEngine::nativeRsaEncrypt(JSContext *ctx, JSValueConst this_val, 
     }
 }
 
-QString LxSourceEngine::performHttp(const QString &url, const QJsonObject &options)
+JSValue LxSourceEngine::nativeZlibInflate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
-    auto encode = [](bool ok, int statusCode, const QString &statusMessage,
-                     const QJsonObject &headers, const QString &raw, const QString &error) {
-        QJsonObject out;
-        out.insert(QStringLiteral("ok"), ok);
-        out.insert(QStringLiteral("statusCode"), statusCode);
-        out.insert(QStringLiteral("statusMessage"), statusMessage);
-        out.insert(QStringLiteral("headers"), headers);
-        out.insert(QStringLiteral("raw"), raw);
-        if (!error.isEmpty())
-            out.insert(QStringLiteral("error"), error);
-        return QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact));
+    Q_UNUSED(this_val)
+    auto fail = [ctx](const QString &message) {
+        const QByteArray msg = (QStringLiteral("!") + message).toUtf8();
+        return JS_NewStringLen(ctx, msg.constData(), size_t(msg.size()));
     };
-
-    if (!m_network)
-        return encode(false, 0, {}, {}, {}, QStringLiteral("network unavailable"));
-    const QUrl requestUrl(url);
-    const QString scheme = requestUrl.scheme().toLower();
-    if (!requestUrl.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https")))
-        return encode(false, 0, {}, {}, {}, QStringLiteral("invalid url"));
-
-    QNetworkRequest request(requestUrl);
-    request.setRawHeader("User-Agent", "lx-music");
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    bool hasContentType = false;
-    const QJsonObject headers = options.value(QStringLiteral("headers")).toObject();
-    for (auto it = headers.begin(); it != headers.end(); ++it) {
-        request.setRawHeader(it.key().toUtf8(), it.value().toString().toUtf8());
-        if (it.key().compare(QStringLiteral("content-type"), Qt::CaseInsensitive) == 0)
-            hasContentType = true;
-    }
-
-    int timeout = 15000;
-    const QJsonValue timeoutValue = options.value(QStringLiteral("timeout"));
-    if (timeoutValue.isDouble())
-        timeout = timeoutValue.toInt(timeout);
-    timeout = qBound(1000, timeout, 60000);
-    request.setTransferTimeout(timeout);
-
-    const QByteArray method = options.value(QStringLiteral("method")).toString(QStringLiteral("GET"))
-                                  .trimmed().toUpper().toUtf8();
-    QByteArray payload;
-    if (options.contains(QStringLiteral("form"))) {
-        QUrlQuery query;
-        const QJsonObject form = options.value(QStringLiteral("form")).toObject();
-        for (auto it = form.begin(); it != form.end(); ++it)
-            query.addQueryItem(it.key(), it.value().toVariant().toString());
-        payload = query.toString(QUrl::FullyEncoded).toUtf8();
-        if (!hasContentType)
-            request.setHeader(QNetworkRequest::ContentTypeHeader,
-                              QStringLiteral("application/x-www-form-urlencoded"));
-    } else if (options.contains(QStringLiteral("body"))) {
-        const QJsonValue body = options.value(QStringLiteral("body"));
-        if (body.isString()) {
-            payload = body.toString().toUtf8();
-        } else if (body.isObject()) {
-            payload = QJsonDocument(body.toObject()).toJson(QJsonDocument::Compact);
-            if (!hasContentType)
-                request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-        } else if (body.isArray()) {
-            payload = QJsonDocument(body.toArray()).toJson(QJsonDocument::Compact);
-            if (!hasContentType)
-                request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    if (argc < 1)
+        return JS_NewString(ctx, "");
+    const QByteArray input = lxHexDecode(jsString(ctx, argv[0]));
+    z_stream stream{};
+    if (inflateInit(&stream) != Z_OK)
+        return fail(QStringLiteral("zlib inflate init failed"));
+    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(input.constData()));
+    stream.avail_in = uInt(input.size());
+    QByteArray output;
+    char buffer[16384];
+    int status = Z_OK;
+    do {
+        stream.next_out = reinterpret_cast<Bytef *>(buffer);
+        stream.avail_out = sizeof(buffer);
+        status = inflate(&stream, Z_NO_FLUSH);
+        if (status != Z_OK && status != Z_STREAM_END && status != Z_BUF_ERROR) {
+            inflateEnd(&stream);
+            return fail(QStringLiteral("zlib inflate failed: %1").arg(status));
         }
-    }
+        output.append(buffer, int(sizeof(buffer) - stream.avail_out));
+    } while (status != Z_STREAM_END && (stream.avail_in > 0 || stream.avail_out == 0));
+    inflateEnd(&stream);
+    if (status != Z_STREAM_END)
+        return fail(QStringLiteral("zlib inflate incomplete"));
+    const QByteArray hex = output.toHex();
+    return JS_NewStringLen(ctx, hex.constData(), size_t(hex.size()));
+}
 
-    QNetworkReply *reply = nullptr;
-    if (method == "POST")
-        reply = m_network->post(request, payload);
-    else if (method == "GET" || method.isEmpty())
-        reply = m_network->get(request);
-    else
-        reply = m_network->sendCustomRequest(request, method, payload);
-    if (!reply)
-        return encode(false, 0, {}, {}, {}, QStringLiteral("request failed"));
-
-    bool timedOut = false;
-    QEventLoop loop;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
-        timedOut = true;
-        reply->abort();
-        loop.quit();
-    });
-    timer.start(timeout);
-    if (!reply->isFinished())
-        loop.exec(QEventLoop::ExcludeUserInputEvents);
-    timer.stop();
-
-    const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const QString statusMessage = reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString();
-    QJsonObject responseHeaders;
-    for (const auto &pair : reply->rawHeaderPairs())
-        responseHeaders.insert(QString::fromLatin1(pair.first).toLower(), QString::fromLatin1(pair.second));
-    const QByteArray data = reply->readAll();
-    const QString errorText = reply->errorString();
-    reply->deleteLater();
-
-    if (statusCode <= 0) {
-        return encode(false, 0, {}, {}, {},
-                      timedOut ? QStringLiteral("请求超时")
-                               : (errorText.isEmpty() ? QStringLiteral("请求失败") : errorText));
-    }
-    if (data.size() > 8 * 1024 * 1024)
-        return encode(false, statusCode, statusMessage, {}, {}, QStringLiteral("响应过大"));
-    return encode(true, statusCode, statusMessage, responseHeaders, QString::fromUtf8(data), {});
+JSValue LxSourceEngine::nativeZlibDeflate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    Q_UNUSED(this_val)
+    auto fail = [ctx](const QString &message) {
+        const QByteArray msg = (QStringLiteral("!") + message).toUtf8();
+        return JS_NewStringLen(ctx, msg.constData(), size_t(msg.size()));
+    };
+    if (argc < 1)
+        return JS_NewString(ctx, "");
+    const QByteArray input = lxHexDecode(jsString(ctx, argv[0]));
+    z_stream stream{};
+    if (deflateInit(&stream, Z_DEFAULT_COMPRESSION) != Z_OK)
+        return fail(QStringLiteral("zlib deflate init failed"));
+    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(input.constData()));
+    stream.avail_in = uInt(input.size());
+    QByteArray output;
+    char buffer[16384];
+    int status = Z_OK;
+    do {
+        stream.next_out = reinterpret_cast<Bytef *>(buffer);
+        stream.avail_out = sizeof(buffer);
+        status = deflate(&stream, Z_FINISH);
+        if (status == Z_STREAM_ERROR) {
+            deflateEnd(&stream);
+            return fail(QStringLiteral("zlib deflate failed"));
+        }
+        output.append(buffer, int(sizeof(buffer) - stream.avail_out));
+    } while (status != Z_STREAM_END);
+    deflateEnd(&stream);
+    const QByteArray hex = output.toHex();
+    return JS_NewStringLen(ctx, hex.constData(), size_t(hex.size()));
 }
