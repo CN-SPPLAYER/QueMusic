@@ -595,6 +595,11 @@ void Playback::openStreamSession(const QUrl &remoteUrl, const QVariantMap &heade
     connect(session, &StreamCacheSession::failed, this, [this, gen, hash, guard](const QString &reason) {
         if (!isCurrentStreamSession(gen, hash, guard))
             return;   // 已切歌：过期失败事件丢弃（会话引用已由切歌路径归还）
+        if (m_streamSessionStarted) {
+            // 已起播：已缓冲内容继续播放，不回退直连（服务器短时宕机时直连同样会失败）
+            qWarning() << "[playback] 在线缓存续传失败，继续播放已缓冲内容:" << reason;
+            return;
+        }
         qWarning() << "[playback] 在线缓存不可用，回退直连:" << reason;
         fallbackFromStreamSession();
     });

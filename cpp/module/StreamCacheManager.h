@@ -111,7 +111,7 @@ private:
     qint64 m_totalBytes = -1;
     qint64 m_bytes = 0;
     qint64 m_resumeBase = 0;                  // 续传基线：本次请求 Range 的起点
-    int m_retryLeft = 3;
+    int m_retryLeft = 6;
 
     // 跨线程可见（isFeeding 由解码线程调用），必须是原子量
     std::atomic<bool> m_complete{false};

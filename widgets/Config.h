@@ -104,7 +104,7 @@ public:
 // 在线音乐缓存（渐进式下载）：与上面通用项同走 optionChanged/IPC 同步，但持久化在独立 StreamCache 分组；
 // 因 setter 需要上限收敛与默认目录回退逻辑，Q_PROPERTY 由下方手写而非 QUE_MUSIC_OPTION 宏生成
 #define QUE_MUSIC_STREAM_CACHE_OPTIONS(set) \
-    set(bool, streamCacheEnabled, false) \
+    set(bool, streamCacheEnabled, true) \
     set(int, streamCacheLimitMb, 512) \
     set(QString, streamCacheDir, QString())
 
@@ -175,7 +175,7 @@ private:
     bool m_applyingRemote = false;
 
     // 在线音乐缓存三项（QUE_MUSIC_STREAM_CACHE_OPTIONS，持久化在 StreamCache 分组）
-    bool m_streamCacheEnabled = false;
+    bool m_streamCacheEnabled = true;
     int m_streamCacheLimitMb = 512;
     QString m_streamCacheDir;
 

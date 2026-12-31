@@ -80,6 +80,17 @@ Config::Config(QObject *parent)
 #undef QUE_MUSIC_STREAM_CACHE_LOAD
     // 上限加载后同样收敛到合法区间，防御手改配置文件产生的越界值
     m_streamCacheLimitMb = qBound(128, m_streamCacheLimitMb, 16384);
+    // 旧版默认关闭在线流缓存；一次性迁移为开启，以便起播前预缓冲约 50 秒音频。
+    // 之后用户在设置里手动关闭会被尊重（标记已存在）。
+    if (!isUiClient()
+        && !AppSettings::get<bool>(QStringLiteral("StreamCache"), "prebufferV1", false)) {
+        if (!m_streamCacheEnabled) {
+            m_streamCacheEnabled = true;
+            AppSettings::setValue(QStringLiteral("StreamCache"), QStringLiteral("streamCacheEnabled"), true);
+        }
+        AppSettings::setValue(QStringLiteral("StreamCache"), QStringLiteral("prebufferV1"), true);
+        AppSettings::sync();
+    }
 
     // 兼容旧版 LastMedia 记录；没有 hash 就不迁移，省去无意义的读取
     if (m_lastSongHash.isEmpty()) {

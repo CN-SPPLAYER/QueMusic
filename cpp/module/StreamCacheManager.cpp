@@ -23,13 +23,19 @@
 namespace {
 
 constexpr qint64 kProbeChunkBytes = 64 * 1024;   // 探测取文件头 64KB
-constexpr qint64 kReadyGateBytes = 512 * 1024;   // Streamed 起播门控：已下载 >= 512KB
+constexpr qint64 kReadyGateBytes = 512 * 1024;   // 最小起播门控（旧阈值，保留作下限参考）
 constexpr qint64 kReadyGateMinBytes = 128 * 1024; // 慢网兜底：等满 kReadyGateMaxWaitMs 后有这些就先起播
-constexpr int kReadyGateMaxWaitMs = 2500;
+// 起播前预缓冲约 50 秒：按常见 4 分钟歌曲占整文件比例估算，限制 1–12MB；总大小未知时按 3MB
+constexpr int kPrebufferSeconds = 50;
+constexpr int kAssumeSongSeconds = 240;
+constexpr qint64 kPrebufferMinBytes = 1 * 1024 * 1024;
+constexpr qint64 kPrebufferMaxBytes = 12 * 1024 * 1024;
+constexpr qint64 kPrebufferFallbackBytes = 3 * 1024 * 1024;
+constexpr int kReadyGateMaxWaitMs = 10000;
 constexpr int kFetchTimeoutMs = 15000;           // 传输超时（无数据交换才计时，长歌不受影响）
 constexpr int kProbeTimeoutMs = 8000;            // 探测小请求快速失败，尽快回退乐观流式
 constexpr int kProgressIntervalMs = 500;         // progressed 节流间隔
-constexpr int kRetryDelaysMs[] = {1000, 2000, 4000};   // 已起播会话断线后的续传退避
+constexpr int kRetryDelaysMs[] = {1000, 2000, 4000, 8000, 15000, 30000};   // 已起播会话断线后的续传退避（覆盖短时宕机）
 
 // 与 MvProxy / DownloadManager 一致的浏览器 UA：不少音频 CDN 缺 UA 直接 403
 const char kBrowserUa[] =
@@ -393,10 +399,15 @@ void StreamCacheSession::onFetchReadyRead()
     m_bytes += written;
     m_partFile->flush();   // 解码器从文件系统读 .part，数据必须尽快可见
 
-    // 起播门控（仅 Streamed；WaitForComplete 等转正）
+    // 起播门控（仅 Streamed；WaitForComplete 等转正）：先缓冲约 50 秒音频再起播
     if (!m_readyEmitted && m_strategy == Strategy::Streamed) {
         const bool whole = m_totalBytes > 0 && m_bytes >= m_totalBytes;
-        if (whole || m_bytes >= kReadyGateBytes
+        const qint64 gateBytes = m_totalBytes > 0
+            ? qMin(m_totalBytes, qBound<qint64>(kPrebufferMinBytes,
+                                                m_totalBytes * kPrebufferSeconds / kAssumeSongSeconds,
+                                                kPrebufferMaxBytes))
+            : kPrebufferFallbackBytes;
+        if (whole || m_bytes >= gateBytes
             || (m_bytes >= kReadyGateMinBytes && m_fetchClock.elapsed() >= kReadyGateMaxWaitMs)) {
             emitReady();
         }
