@@ -72,6 +72,7 @@ protected:
     void onHotPlaylists(int page, int pageSize) override;
     void onRecommendPlaylists(int page, int pageSize) override;
     void onUserFavoriteSongs(int page, int pageSize) override;
+    void onLikeSong(const QString &hash, bool like, const QString &name) override;
     void onFollowedArtists(int page, int pageSize) override;
     void onNewSongs(int type, int page, int pageSize) override;
     void onAllToplist() override;

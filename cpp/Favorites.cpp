@@ -3,6 +3,8 @@
 
 #include "Favorites.h"
 
+#include "MusicApiService.h"
+
 #include "DbService.h"
 
 #include <QCoreApplication>
@@ -337,18 +339,24 @@ void FavoritesModel::writeFavorite(const QString &id, const QString &title,
             qWarning() << "[favorites]" << error << id << type;
         }
 
-        DbService::post(self, [self, id, type, error] {
+        DbService::post(self, [self, id, title, type, source, error] {
             if (!self)
                 return;
             if (!error.isEmpty()) {
                 emit self->errorOccurred(error);
                 return;
             }
-            g_index.byType[type].insert(id);
+            QSet<QString> &ids = g_index.byType[type];
+            const bool isNew = !ids.contains(id);
+            ids.insert(id);
             emit self->favoriteChanged(id, type, true);
             self->bumpRevision();
             if (self->m_filterType == type)
                 self->refreshModel();
+            if (isNew && type == QLatin1String("song")) {
+                if (MusicApiService *api = MusicApiService::instance())
+                    api->likeSong(id, title, source, true);
+            }
         });
     });
 }
@@ -357,6 +365,15 @@ void FavoritesModel::removeFavorite(const QString &id, const QString &type)
 {
     QPointer<FavoritesModel> self(this);
     DbService::instance()->submit([self, id, type](QSqlDatabase &db) {
+        int source = -1;
+        {
+            QSqlQuery find(db);
+            find.prepare(QStringLiteral("SELECT source FROM favorites WHERE type = :type AND id = :id"));
+            find.bindValue(QStringLiteral(":type"), type);
+            find.bindValue(QStringLiteral(":id"), id);
+            if (find.exec() && find.next())
+                source = find.value(0).toInt();
+        }
         QSqlQuery query(db);
         query.prepare(QStringLiteral("DELETE FROM favorites WHERE type = :type AND id = :id"));
         query.bindValue(QStringLiteral(":type"), type);
@@ -370,7 +387,7 @@ void FavoritesModel::removeFavorite(const QString &id, const QString &type)
             qWarning() << "[favorites]" << error << id << type;
         }
 
-        DbService::post(self, [self, id, type, error] {
+        DbService::post(self, [self, id, type, error, source] {
             if (!self)
                 return;
             if (!error.isEmpty()) {
@@ -383,6 +400,10 @@ void FavoritesModel::removeFavorite(const QString &id, const QString &type)
             self->bumpRevision();
             if (self->m_filterType == type)
                 self->refreshModel();
+            if (type == QLatin1String("song")) {
+                if (MusicApiService *api = MusicApiService::instance())
+                    api->likeSong(id, QString(), source, false);
+            }
         });
     });
 }

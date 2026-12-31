@@ -211,6 +211,7 @@ public:
     Q_INVOKABLE void getMusicInfo(const QString &hash, int type = 0, int source = -1);
     QVariantList sourcePlugins() const;
     Q_INVOKABLE void setSourcePluginEnabled(int id, bool on);
+    Q_INVOKABLE void likeSong(const QString &hash, const QString &title, int source, bool like);
     Q_INVOKABLE QString importSourcePlugin(const QUrl &path);
     Q_INVOKABLE QString removeSourcePlugin(int id);
     Q_INVOKABLE void revealSourcePlugins();
@@ -238,6 +239,7 @@ public:
     // Daemon RPC 辅助：接收 UI 转发的在线播放/下载请求与构建快照载荷
     void playOnlineFromRemote(const QString &baseHash, const QString &playHash, int source,
                               const QVariantMap &song);
+    void likeSongFromRemote(const QString &hash, int source, bool like, const QString &title);
     void downloadOnlineFromRemote(const QString &baseHash, const QString &playHash, int source,
                                   const QVariantMap &song);
     QCborMap buildLyricsPayload() const;
@@ -273,6 +275,7 @@ signals:
     void mvReady();
     void soundQualityChanged();
     void sourcePluginsChanged();
+    void likeSongResult(bool ok, const QString &message);
     void sourcesChanged();
     void lyricsDataChanged();
     void lyricsTranslateChanged();

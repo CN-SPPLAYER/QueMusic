@@ -102,6 +102,8 @@ protected:
     { Q_UNUSED(page) Q_UNUSED(pageSize) unsupported(ApiAction::UserPlaylists); }
     virtual void onUserFavoriteSongs(int page, int pageSize)
     { Q_UNUSED(page) Q_UNUSED(pageSize) unsupported(ApiAction::UserFavoriteSongs); }
+    virtual void onLikeSong(const QString &hash, bool like, const QString &name)
+    { Q_UNUSED(hash) Q_UNUSED(like) Q_UNUSED(name) unsupported(ApiAction::LikeSong); }
     virtual void onFollowedArtists(int page, int pageSize)
     { Q_UNUSED(page) Q_UNUSED(pageSize) unsupported(ApiAction::FollowedArtists); }
 

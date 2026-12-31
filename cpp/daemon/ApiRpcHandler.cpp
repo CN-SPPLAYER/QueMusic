@@ -78,6 +78,14 @@ void ApiRpcHandler::wireApiSignals()
         m_server->broadcastEvent(IpcEvent::ApiSourcePluginsChanged,
                                  m_api->buildSourcePluginsPayload());
     });
+    connect(m_api, &MusicApiService::likeSongResult, this,
+            [this](bool ok, const QString &message) {
+                if (!m_server || m_server->clientCount() == 0)
+                    return;
+                m_server->broadcastEvent(IpcEvent::ApiLikeResult,
+                                         {{QStringLiteral("ok"), ok},
+                                          {QStringLiteral("message"), message}});
+            });
 }
 
 void ApiRpcHandler::wireDownloadSignals()
@@ -280,6 +288,15 @@ void ApiRpcHandler::handleApiRequest(QLocalSocket *client, qint64 id,
 
     if (method == IpcMethod::ApiUpdateSourcePlugin) {
         m_api->updateSourcePlugin();
+        respondOk(client, id);
+        return;
+    }
+
+    if (method == IpcMethod::ApiLikeSong) {
+        m_api->likeSongFromRemote(params.value(QStringLiteral("hash")).toString(),
+                                  int(params.value(QStringLiteral("source")).toInteger(-1)),
+                                  params.value(QStringLiteral("like")).toBool(true),
+                                  params.value(QStringLiteral("title")).toString());
         respondOk(client, id);
         return;
     }

@@ -59,6 +59,7 @@ protected:
     void onPersonalRadar(int page, int pageSize) override;
     void onUserPlaylists(int page, int pageSize) override;
     void onUserFavoriteSongs(int page, int pageSize) override;
+    void onLikeSong(const QString &hash, bool like, const QString &name) override;
     void onFollowedArtists(int page, int pageSize) override;
 
 signals:

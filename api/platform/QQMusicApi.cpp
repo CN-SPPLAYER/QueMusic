@@ -180,6 +180,90 @@ void QQMusicApi::postCgi(const QString &module, const QString &method, const QJs
              });
 }
 
+void QQMusicApi::onLikeSong(const QString &hash, bool like, const QString &name)
+{
+    Q_UNUSED(name)
+    const auto finish = [this, hash, like](bool ok, const QString &message) {
+        QVariantMap out{{QStringLiteral("hash"), hash}, {QStringLiteral("like"), like}};
+        if (!ok) {
+            out.insert(QStringLiteral("error"), -1);
+            if (!message.isEmpty())
+                out.insert(QStringLiteral("message"), message);
+        }
+        emit resultReady(ApiAction::LikeSong, out, Source);
+    };
+    static const QRegularExpression keystRe(QStringLiteral("(?:^|;\\s*)qm_keyst=([^;]+)"));
+    const QRegularExpressionMatch km = keystRe.match(m_cookie);
+    const QString keyst = km.hasMatch() ? km.captured(1).trimmed() : QString();
+    if (m_uin.isEmpty() || keyst.isEmpty()) {
+        finish(false, QStringLiteral("请先登录 QQ 音乐"));
+        return;
+    }
+
+    const auto doLike = [this, like, keyst, finish](qint64 songId) {
+        if (songId <= 0) {
+            finish(false, QStringLiteral("QQ 音乐未找到该歌曲 ID"));
+            return;
+        }
+        const QJsonObject info{{QStringLiteral("songType"), 0},
+                               {QStringLiteral("songId"), QJsonValue(songId)}};
+        const QJsonObject param{{QStringLiteral("dirId"), 201},
+                                {QStringLiteral("v_songInfo"), QJsonArray{info}},
+                                {QStringLiteral("uin"), m_uin},
+                                {QStringLiteral("qm_keyst"), keyst}};
+        const QJsonObject comm{{QStringLiteral("ct"), 24}, {QStringLiteral("cv"), 0},
+                               {QStringLiteral("uin"), m_uin}};
+        const QJsonObject req{{QStringLiteral("module"), QStringLiteral("music.musicasset.PlaylistDetailWrite")},
+                              {QStringLiteral("method"), like ? QStringLiteral("AddSonglist")
+                                                               : QStringLiteral("DelSonglist")},
+                              {QStringLiteral("param"), param}};
+        postJson(QUrl(kApi), QJsonObject{{QStringLiteral("comm"), comm}, {QStringLiteral("req"), req}},
+                 [finish](const QJsonObject &json) {
+                     const QJsonObject r = json.value(QStringLiteral("req")).toObject();
+                     const int code = r.value(QStringLiteral("code")).toInt(0);
+                     const QJsonObject data = r.value(QStringLiteral("data")).toObject();
+                     const bool ok = !json.contains(QStringLiteral("error")) && code == 0
+                                     && (data.isEmpty() || data.value(QStringLiteral("code")).toInt(0) == 0);
+                     QString msg = r.value(QStringLiteral("msg")).toString();
+                     if (msg.isEmpty())
+                         msg = QStringLiteral("QQ 音乐云端收藏失败");
+                     finish(ok, ok ? QString() : msg);
+                 });
+    };
+
+    const auto it = m_details.constFind(hash);
+    if (it != m_details.constEnd() && it->id > 0) {
+        doLike(it->id);
+        return;
+    }
+    const QJsonObject comm{{QStringLiteral("ct"), QStringLiteral("11")}, {QStringLiteral("cv"), QStringLiteral("1003006")},
+                           {QStringLiteral("v"), QStringLiteral("1003006")}, {QStringLiteral("uin"), QStringLiteral("0")},
+                           {QStringLiteral("format"), QStringLiteral("json")}, {QStringLiteral("platform"), QStringLiteral("android")}};
+    const QJsonObject param{{QStringLiteral("searchid"), makeSearchId()}, {QStringLiteral("query"), hash},
+                            {QStringLiteral("search_type"), 0}, {QStringLiteral("num_per_page"), 10},
+                            {QStringLiteral("page_num"), 1}, {QStringLiteral("highlight"), false},
+                            {QStringLiteral("grp"), true}};
+    const QJsonObject body{{QStringLiteral("comm"), comm},
+                           {QStringLiteral("req"), QJsonObject{{QStringLiteral("module"), QStringLiteral("music.search.SearchCgiService")},
+                                                                {QStringLiteral("method"), QStringLiteral("DoSearchForQQMusicMobile")},
+                                                                {QStringLiteral("param"), param}}}};
+    postJson(QUrl(kApi), body, [this, hash, doLike, finish](const QJsonObject &json) {
+        const QJsonObject data = json.value(QStringLiteral("req")).toObject()
+                                     .value(QStringLiteral("data")).toObject()
+                                     .value(QStringLiteral("body")).toObject();
+        qint64 id = 0;
+        for (const QJsonValue &v : data.value(QStringLiteral("item_song")).toArray()) {
+            const QJsonObject o = v.toObject();
+            const QString mid = pickString(o, {"mid", "songmid", "songMid"});
+            if (mid.compare(hash, Qt::CaseInsensitive) == 0) {
+                id = o.value(QStringLiteral("id")).toVariant().toLongLong();
+                break;
+            }
+        }
+        doLike(id);
+    });
+}
+
 void QQMusicApi::onUserFavoriteSongs(int page, int pageSize)
 {
     if (m_uin.isEmpty() || m_euin.isEmpty()) {

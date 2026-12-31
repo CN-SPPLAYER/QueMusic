@@ -331,7 +331,20 @@ private:
             return songs;
         };
 
-        if (action == QLatin1String("getComments")) {
+        if (action == QLatin1String("likeSong")) {
+            QVariantMap out{{QStringLiteral("hash"), call.value(QStringLiteral("hash"))},
+                            {QStringLiteral("like"), call.value(QStringLiteral("like"))}};
+            const int code = data.value(QStringLiteral("code")).toInt(-1);
+            if (transportFailed) {
+                out.insert(QStringLiteral("error"), transportError);
+            } else if (code != 200) {
+                out.insert(QStringLiteral("error"), code);
+                const QString msg = data.value(QStringLiteral("message")).toString();
+                if (!msg.isEmpty())
+                    out.insert(QStringLiteral("message"), msg);
+            }
+            return out;
+        } else if (action == QLatin1String("getComments")) {
             info = parseComments(data.value("hotComments").toList());
             info += parseComments(data.value("comments").toList());
             commentsHasMore = data.value("more").toBool();
@@ -777,6 +790,14 @@ void NeteaseCloudApi::onMusicInfo(const QString &hash, int type)
             {{"hash", hash},
              {"type", type},
              {"quality", m_quality.load(std::memory_order_relaxed)}});
+}
+
+void NeteaseCloudApi::onLikeSong(const QString &hash, bool like, const QString &name)
+{
+    Q_UNUSED(name)
+    enqueue(ApiAction::LikeSong, "song_like",
+            {{"id", hash}, {"like", like ? "true" : "false"}},
+            {{"hash", hash}, {"like", like}});
 }
 
 void NeteaseCloudApi::onLyricInfo(const QString &hash, int duration)

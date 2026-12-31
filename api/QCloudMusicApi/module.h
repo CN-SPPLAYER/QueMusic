@@ -816,6 +816,8 @@ public:
 
     // 歌曲是否喜爱
     Q_INVOKABLE QVariantMap song_like_check(QVariantMap);
+    // 收藏/取消收藏歌曲到我喜欢的音乐
+    Q_INVOKABLE QVariantMap song_like(QVariantMap);
 
     // 歌词摘录 - 添加/修改摘录歌词
     Q_INVOKABLE QVariantMap song_lyrics_mark_add(QVariantMap);

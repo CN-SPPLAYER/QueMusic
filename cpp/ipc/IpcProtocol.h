@@ -103,6 +103,7 @@ inline constexpr QLatin1StringView ApiSetSourcePluginEnabled("api.setSourcePlugi
 inline constexpr QLatin1StringView ApiImportSourcePlugin("api.importSourcePlugin");
 inline constexpr QLatin1StringView ApiRemoveSourcePlugin("api.removeSourcePlugin");
 inline constexpr QLatin1StringView ApiUpdateSourcePlugin("api.updateSourcePlugin");
+inline constexpr QLatin1StringView ApiLikeSong("api.likeSong");
 inline constexpr QLatin1StringView DownloadRetryTask("download.retryTask");
 inline constexpr QLatin1StringView DownloadRemoveTask("download.removeTask");
 inline constexpr QLatin1StringView DownloadSetDownloadPath("download.setDownloadPath");
@@ -147,6 +148,7 @@ inline constexpr QLatin1StringView FavoritesChanged("favorites.changed");
 // MusicApi & Download
 inline constexpr QLatin1StringView ApiLyricsChanged("api.lyricsChanged");
 inline constexpr QLatin1StringView ApiSourcePluginsChanged("api.sourcePluginsChanged");
+inline constexpr QLatin1StringView ApiLikeResult("api.likeResult");
 inline constexpr QLatin1StringView DownloadSnapshot("download.snapshot");
 inline constexpr QLatin1StringView DownloadChanged("download.changed");
 

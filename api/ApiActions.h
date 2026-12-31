@@ -57,6 +57,7 @@ inline const QString PersonalRadar = "getPersonalRadar";
 // 账号数据（需要登录态）
 inline const QString UserPlaylists = "getUserPlaylists";
 inline const QString UserFavoriteSongs = "getUserFavorites";
+inline const QString LikeSong = "likeSong";
 inline const QString FollowedArtists = "getFollowedArtists";
 
 inline bool isAccountAction(const QString &action)

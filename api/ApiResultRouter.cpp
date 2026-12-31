@@ -93,6 +93,13 @@ bool ApiResultRouter::route(const QString &action, const QVariant &data, int sou
         emit musicInfoReady(message, source);
         return true;
     }
+    if (action == ApiAction::LikeSong) {
+        emit likeResult(message.value(QStringLiteral("hash")).toString(),
+                        message.value(QStringLiteral("like")).toBool(),
+                        !message.contains(QStringLiteral("error")),
+                        message.value(QStringLiteral("message")).toString(), source);
+        return true;
+    }
     if (action == ApiAction::LyricInfo) {
         emit lyricInfoReady(message, source);
         return true;

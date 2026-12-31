@@ -55,6 +55,7 @@ signals:
     void commentsHasMoreChanged(bool hasMore);
     void personalFallbackWarning(const QString &text);
     void musicInfoReady(const QVariantMap &info, int source);
+    void likeResult(const QString &hash, bool like, bool ok, const QString &message, int source);
     void lyricInfoReady(const QVariantMap &info, int source);
     void lyricSearchReady(const QVariant &info, int source, bool failed);
     void mvInfoReady(const QVariantMap &info, int source);

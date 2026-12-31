@@ -55,6 +55,9 @@ void MusicSource::request(int sourceId, const QString &action, const QVariantMap
         onSingerSongs(argStr(ApiArg::SingerId), argInt(ApiArg::Page, 1), argInt(ApiArg::PageSize, 20));
     else if (action == ApiAction::MusicInfo)
         onMusicInfo(argStr(ApiArg::Hash), argInt(ApiArg::Type));
+    else if (action == ApiAction::LikeSong)
+        onLikeSong(argStr(ApiArg::Hash), args.value(QStringLiteral("like")).toBool(),
+                   argStr(QStringLiteral("name")));
     else if (action == ApiAction::LyricInfo)
         onLyricInfo(argStr(ApiArg::Hash), argInt(ApiArg::Duration));
     else if (action == ApiAction::Comments)

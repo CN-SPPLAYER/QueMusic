@@ -3844,6 +3844,22 @@ QVariantMap Api::song_like_check(QVariantMap query) {
         );
 }
 
+// 收藏/取消收藏歌曲到我喜欢的音乐
+QVariantMap Api::song_like(QVariantMap query) {
+    query["like"] = query["like"] == "false" ? false : true;
+    QVariantMap data{
+        { "id", query["id"] },
+        { "like", query["like"] },
+    };
+    if (!query.value("uid").toString().isEmpty())
+        data.insert("uid", query["uid"]);
+    return request(
+        "/api/song/like",
+        data,
+        Option::createOption(query, "eapi")
+        );
+}
+
 // 歌词摘录 - 添加/修改摘录歌词
 QVariantMap Api::song_lyrics_mark_add(QVariantMap query) {
     QVariantMap data{

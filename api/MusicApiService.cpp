@@ -161,6 +161,19 @@ MusicApiService::MusicApiService(QObject *parent)
             [this](const QString &text) { emit warned(text, 2); });
     connect(m_router.get(), &ApiResultRouter::musicInfoReady, m_playback.get(),
             &PlaybackCoordinator::handleMusicInfo);
+    connect(m_router.get(), &ApiResultRouter::likeResult, this,
+            [this](const QString &hash, bool like, bool ok, const QString &message, int source) {
+                Q_UNUSED(hash)
+                const QString platform = sourceNameOf(source);
+                QString text = message;
+                if (ok) {
+                    text = like ? QStringLiteral("已同步到%1「我喜欢」").arg(platform)
+                                : QStringLiteral("已从%1「我喜欢」移除").arg(platform);
+                } else if (text.isEmpty()) {
+                    text = QStringLiteral("云端收藏失败");
+                }
+                emit likeSongResult(ok, text);
+            });
     connect(m_router.get(), &ApiResultRouter::lyricInfoReady, m_playback.get(),
             &PlaybackCoordinator::handleLyricInfo);
     connect(m_router.get(), &ApiResultRouter::lyricSearchReady, m_playback.get(),
@@ -969,6 +982,45 @@ void MusicApiService::refreshSourcePlugins()
     emit sourcePluginsChanged();
 }
 
+void MusicApiService::likeSong(const QString &hash, const QString &title, int source, bool like)
+{
+    if (hash.isEmpty())
+        return;
+    if (isUiClient()) {
+        IpcClient::instance()->notify(IpcMethod::ApiLikeSong,
+                                      {{QStringLiteral("hash"), hash},
+                                       {QStringLiteral("title"), title},
+                                       {QStringLiteral("source"), source},
+                                       {QStringLiteral("like"), like}});
+        return;
+    }
+    likeSongFromRemote(hash, source, like, title);
+}
+
+void MusicApiService::likeSongFromRemote(const QString &hash, int source, bool like,
+                                         const QString &title)
+{
+    if (hash.isEmpty())
+        return;
+    const int resolved = resolveSource(source);
+    const bool canCloud = resolved == ApiSource::Kugou || resolved == ApiSource::Netease
+                          || resolved == ApiSource::QQMusic;
+    if (!canCloud) {
+        emit likeSongResult(false, QStringLiteral("该歌曲来源不支持同步到云端收藏"));
+        return;
+    }
+    if (!m_credentials.value(resolved).loggedIn) {
+        emit likeSongResult(false, QStringLiteral("已收藏到本地；登录%1后可同步到云端")
+                                       .arg(sourceNameOf(resolved)));
+        return;
+    }
+    sendResolved(ApiAction::LikeSong,
+                 {{ApiArg::Hash, hash},
+                  {QStringLiteral("like"), like},
+                  {QStringLiteral("name"), title}},
+                 resolved, false);
+}
+
 void MusicApiService::setSourcePluginEnabled(int id, bool on)
 {
     if (isUiClient()) {
@@ -1300,6 +1352,11 @@ void MusicApiService::onIpcEvent(const QString &event, const QCborMap &payload)
             m_remoteSourcePlugins = plugins;
             emit sourcePluginsChanged();
         }
+    } else if (event == IpcEvent::ApiLikeResult) {
+        const bool ok = payload.value(QStringLiteral("ok")).toBool();
+        const QString text = payload.value(QStringLiteral("message")).toString();
+        if (!text.isEmpty())
+            emit warned(text, ok ? 1 : 2);
     }
 }
 
