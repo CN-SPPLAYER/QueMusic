@@ -19,7 +19,7 @@ ApiResultRouter::ApiResultRouter(const OnlineModels &models, QualityHashCache *q
         m_targets.insert(action, Target{model, songs, replace, emptyOnFailure});
     };
 
-    add(ApiAction::SearchSongs, m_models.searchResults);
+    add(ApiAction::SearchSongs, m_models.searchResults, true);
     add(ApiAction::MusicPlaylists, m_models.musicPlaylists);
     add(ApiAction::CategoryPlaylists, m_models.musicPlaylists);
     add(ApiAction::PlaylistSongs, m_models.playlistSongs, true);
@@ -126,6 +126,15 @@ bool ApiResultRouter::route(const QString &action, const QVariant &data, int sou
         m_models.toplistList->append(withSource);
         return true;
     }
+    const auto tagSource = [source](QVariantList list) {
+        for (QVariant &entry : list) {
+            QVariantMap item = entry.toMap();
+            item.insert("source", source);
+            entry = item;
+        }
+        return list;
+    };
+
     if (action == ApiAction::PersonalFm || action == ApiAction::PersonalRadar) {
         const bool fm = action == ApiAction::PersonalFm;
         const QVariantList items = info.toList();
@@ -134,7 +143,7 @@ bool ApiResultRouter::route(const QString &action, const QVariant &data, int sou
                                            : QStringLiteral("私人雷达需要先在设置中登录账号"));
         } else {
             (fm ? m_models.personalFm : m_models.personalRadar)
-                ->append(ApiCommon::normalizeList(items));
+                ->append(tagSource(ApiCommon::normalizeList(items)));
         }
         return true;
     }
@@ -149,7 +158,7 @@ bool ApiResultRouter::route(const QString &action, const QVariant &data, int sou
         return false;
 
     const Target &target = it.value();
-    QVariantList items = target.songs ? songList(info) : ApiCommon::normalizeList(info);
+    QVariantList items = target.songs ? tagSource(songList(info)) : ApiCommon::normalizeList(info);
     if (target.emptyOnFailure && failed)
         items.clear();
     if (target.replace)
