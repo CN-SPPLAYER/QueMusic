@@ -1072,55 +1072,83 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
     const QString token = cookieValue({"token", "t"});
     const QString userid = cookieValue({"userid", "user_id", "KugooID"});
     if (token.isEmpty() || userid.isEmpty()) {
-        finish(false, QStringLiteral("请先登录酷狗音乐"));
+        finish(false, QStringLiteral("????????"));
         return;
     }
     if (hash.isEmpty()) {
-        finish(false, QStringLiteral("空的歌曲 hash"));
+        finish(false, QStringLiteral("???? hash"));
         return;
     }
 
+    // ? lx-lxwalnut-music-mobile ????????????? 3116?? lite ???
+    // ?????cookie ? appid/a_id=1005???????????????? v4 ??? v6?
     requestUserLists([this, hash, like, name, token, userid, finish](const QJsonArray &lists) {
         QString listid;
         QString gid;
         for (const QJsonValue &v : lists) {
             const QJsonObject l = v.toObject();
-            if (!l.value("name").toString().contains(QStringLiteral("我喜欢")))
+            if (!l.value("name").toString().contains(QStringLiteral("???")))
                 continue;
             listid = l.value("listid").toVariant().toString();
             gid = l.value("global_collection_id").toString();
             break;
         }
         if (listid.isEmpty()) {
-            finish(false, QStringLiteral("未找到酷狗我喜欢歌单"));
+            finish(false, QStringLiteral("??????????"));
             return;
         }
 
-        const auto postCloudList = [this, token, userid, finish](const QString &path,
-                                                                 const QJsonObject &bodyObj) {
-            QVariantMap params = liteBaseParams();
-            params.insert("plat", 1);
-            params.insert("last_time", QString::number(QDateTime::currentSecsSinceEpoch()));
-            params.insert("last_area", QStringLiteral("gztx"));
+        const QString aid = cookieValue({"a_id", "appid"});
+        const bool standardAccount = aid == QLatin1String("1005");
+        const QString appid = standardAccount ? QStringLiteral("1005") : QStringLiteral("3116");
+        const QString clientver = standardAccount ? QStringLiteral("20489") : QStringLiteral("11440");
+        const QByteArray salt = standardAccount ? QByteArray(kSaltAndroid) : QByteArray(kSaltLite);
+
+        const auto postCloudList = [this, token, userid, appid, clientver, salt, finish](
+                                       const QString &path, const QJsonObject &bodyObj,
+                                       bool withRouter) {
+            const qint64 now = QDateTime::currentSecsSinceEpoch();
+            QVariantMap params{{"dfid", m_dfid.isEmpty() ? "-" : m_dfid},
+                               {"mid", m_mid},
+                               {"uuid", "-"},
+                               {"appid", appid},
+                               {"clientver", clientver},
+                               {"clienttime", QString::number(now)},
+                               {"token", token},
+                               {"userid", userid},
+                               {"plat", "1"},
+                               {"last_time", QString::number(now)},
+                               {"last_area", QStringLiteral("gztx")}};
             const QByteArray body = QJsonDocument(bodyObj).toJson(QJsonDocument::Compact);
-            params.insert("signature", QString::fromLatin1(signature(params, kSaltLite, body)));
+            params.insert("signature", QString::fromLatin1(signature(params, salt, body)));
             const QUrl url = withQuery(QStringLiteral("https://gateway.kugou.com") + path, params);
-            ApiHttp::request(m_nam, this, url, kUa, "https://www.kugou.com/", m_cookie.toUtf8(),
+            QList<QPair<QByteArray, QByteArray>> headers{
+                {"dfid", m_dfid.isEmpty() ? QByteArray("-") : m_dfid.toUtf8()},
+                {"mid", m_mid.toUtf8()},
+                {"clienttime", QString::number(now).toUtf8()},
+                {"kg-thash", "5d816a0"},
+                {"kg-rc", "1"},
+                {"Cookie", m_cookie.toUtf8()},
+                {"Content-Type", "application/json;charset=UTF-8"}};
+            if (withRouter)
+                headers.append({"x-router", "cloudlist.service.kugou.com"});
+            ApiHttp::request(m_nam, this, url,
+                             QByteArrayLiteral("Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"),
+                             "https://www.kugou.com/", m_cookie.toUtf8(),
                              QNetworkAccessManager::PostOperation, body,
                              [finish](const QByteArray &raw, QNetworkReply::NetworkError) {
                                  const QJsonObject json = QJsonDocument::fromJson(raw).object();
                                  const bool ok = json.value("status").toInt() == 1
-                                                 && json.value("error_code").toInt() == 0;
-                                 QString msg = json.value("error_msg").toString();
+                                                 || json.value("error_code").toInt() == 0;
+                                 QString msg = json.value("msg").toString();
                                  if (msg.isEmpty())
                                      msg = json.value("message").toString();
+                                 if (msg.isEmpty() && json.contains("error_code"))
+                                     msg = QStringLiteral("error_code=%1").arg(json.value("error_code").toInt());
                                  finish(ok, ok ? QString()
-                                               : (msg.isEmpty() ? QStringLiteral("酷狗云端收藏失败") : msg));
+                                               : (msg.isEmpty() ? QStringLiteral("????????") : msg));
                              },
-                             {{"dfid", m_dfid.toUtf8()}, {"mid", m_mid.toUtf8()},
-                              {"clienttime", params.value("clienttime").toString().toUtf8()},
-                              {"kg-thash", "5d816a0"},
-                              {"x-router", "cloudlist.service.kugou.com"}});
+                             headers);
         };
 
         if (like) {
@@ -1135,17 +1163,19 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
                                    {QStringLiteral("type"), 0}, {QStringLiteral("slow_upload"), 1},
                                    {QStringLiteral("scene"), QStringLiteral("false;null")},
                                    {QStringLiteral("data"), QJsonArray{song}}};
-            postCloudList(QStringLiteral("/cloudlist.service/v6/add_song"), body);
+            postCloudList(standardAccount ? QStringLiteral("/cloudlist.service/v6/add_song")
+                                          : QStringLiteral("/cloudlist.service/v4/add_song"),
+                          body, false);
             return;
         }
 
-        // 取消收藏：先取我喜欢歌单原始曲目找到 fileid，再删
-        QVariantMap params{{"appid", 1005}, {"clientver", 20489},
-                           {"clienttime", QDateTime::currentSecsSinceEpoch()},
+        // ?????????????????? fileid??? /v4/delete_songs?? x-router?
+        QVariantMap params{{"appid", "1005"}, {"clientver", "20489"},
+                           {"clienttime", QString::number(QDateTime::currentSecsSinceEpoch())},
                            {"mid", m_mid.isEmpty() ? kugouMidFromGuid(randomGuid()) : m_mid},
-                           {"uuid", "-"}, {"dfid", m_dfid}, {"area_code", 1},
-                           {"begin_idx", 0}, {"plat", 1}, {"type", 1}, {"mode", 1},
-                           {"personal_switch", 1}, {"pagesize", 100},
+                           {"uuid", "-"}, {"dfid", m_dfid.isEmpty() ? "-" : m_dfid},
+                           {"area_code", "1"}, {"begin_idx", "0"}, {"plat", "1"}, {"type", "1"},
+                           {"mode", "1"}, {"personal_switch", "1"}, {"pagesize", "100"},
                            {"global_collection_id", gid.isEmpty() ? listid : gid}};
         params.insert("signature", QString::fromLatin1(signature(params, kSaltAndroid)));
         const QUrl url = withQuery(QStringLiteral("https://gateway.kugou.com/pubsongs/v2/get_other_list_file_nofilt"), params);
@@ -1160,15 +1190,19 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
                              qint64 fileid = 0;
                              for (const QJsonValue &v : items) {
                                  const QJsonObject s = v.toObject();
-                                 if (s.value("hash").toString().compare(hash, Qt::CaseInsensitive) == 0) {
+                                 const QJsonObject audio = s.value("audio_info").toObject();
+                                 QString fileHash = s.value("hash").toString();
+                                 if (fileHash.isEmpty())
+                                     fileHash = audio.value("hash").toString();
+                                 if (fileHash.compare(hash, Qt::CaseInsensitive) == 0) {
                                      fileid = s.value("fileid").toVariant().toLongLong();
                                      if (fileid <= 0)
-                                         fileid = s.value("audio_id").toVariant().toLongLong();
+                                         fileid = audio.value("fileid").toVariant().toLongLong();
                                      break;
                                  }
                              }
                              if (fileid <= 0) {
-                                 finish(false, QStringLiteral("酷狗我喜欢歌单中未找到该歌曲"));
+                                 finish(false, QStringLiteral("??????????????"));
                                  return;
                              }
                              const QJsonObject body{{QStringLiteral("listid"), listid},
@@ -1177,7 +1211,7 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
                                                     {QStringLiteral("type"), 0},
                                                     {QStringLiteral("list_ver"), 0},
                                                     {QStringLiteral("data"), QJsonArray{QJsonObject{{QStringLiteral("fileid"), QJsonValue(fileid)}}}}};
-                             postCloudList(QStringLiteral("/v4/delete_songs"), body);
+                             postCloudList(QStringLiteral("/v4/delete_songs"), body, true);
                          });
     });
 }
