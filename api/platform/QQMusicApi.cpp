@@ -173,7 +173,7 @@ QString qqCookieValue(const QString &cookie, const QStringList &names)
     return QString();
 }
 
-// QQ ????????? lx-lxwalnut ? zzcSign?
+// QQ 音乐接口签名（对齐 lx-lxwalnut 的 zzcSign）
 QString qqZzcSign(const QString &text)
 {
     const QString hash = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1).toHex()).toUpper();
@@ -233,13 +233,13 @@ void QQMusicApi::onLikeSong(const QString &hash, bool like, const QString &name)
     const QString musickey = qqCookieValue(m_cookie, {"qqmusic_key", "qm_keyst"});
     const QString musicid = qqCookieValue(m_cookie, {"qqmusic_uin", "uin"});
     if (musickey.isEmpty() || musicid.isEmpty()) {
-        finish(false, QStringLiteral("???? QQ ??"));
+        finish(false, QStringLiteral("请先登录 QQ 音乐"));
         return;
     }
 
     const auto doLike = [this, like, musicid, musickey, finish](qint64 songId) {
         if (songId <= 0) {
-            finish(false, QStringLiteral("QQ ???????? ID"));
+            finish(false, QStringLiteral("QQ 音乐未找到该歌曲 ID"));
             return;
         }
         const QString loginType = qqCookieValue(m_cookie, {"login_type"});
@@ -277,10 +277,10 @@ void QQMusicApi::onLikeSong(const QString &hash, bool like, const QString &name)
                               if (msg.isEmpty())
                                   msg = r.value(QStringLiteral("msg")).toString();
                               if (outer == 1000 || inner == 1000 || retCode == 1000 || retCode == 1001)
-                                  msg = QStringLiteral("QQ ????????????? QQ ??");
+                                  msg = QStringLiteral("QQ 音乐登录已过期，请重新登录 QQ 音乐");
                               else if (msg.isEmpty() && retCode != 0)
                                   msg = QStringLiteral("retCode=%1").arg(retCode);
-                              finish(ok, ok ? QString() : (msg.isEmpty() ? QStringLiteral("QQ ????????") : msg));
+                              finish(ok, ok ? QString() : (msg.isEmpty() ? QStringLiteral("QQ 音乐云端收藏失败") : msg));
                           });
     };
 

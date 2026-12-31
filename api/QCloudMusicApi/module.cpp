@@ -3844,19 +3844,21 @@ QVariantMap Api::song_like_check(QVariantMap query) {
         );
 }
 
-// 收藏/取消收藏歌曲到我喜欢的音乐
+// 收藏/取消收藏歌曲到我喜欢的音乐（对齐 lx-lxwalnut：weapi/song/like + trackId/time/alg）
 QVariantMap Api::song_like(QVariantMap query) {
-    query["like"] = query["like"] == "false" ? false : true;
+    const QString likeText = query.value("like").toString().trimmed().toLower();
+    const bool like = !(likeText == QLatin1String("false") || likeText == QLatin1String("0"));
     QVariantMap data{
-        { "id", query["id"] },
-        { "like", query["like"] },
+        { "trackId", query["id"] },
+        { "like", like },
+        { "time", 3 },
+        { "alg", "itembased" },
+        { "csrf_token", query.value("csrf_token", "") },
     };
-    if (!query.value("uid").toString().isEmpty())
-        data.insert("uid", query["uid"]);
     return request(
         "/api/song/like",
         data,
-        Option::createOption(query, "eapi")
+        Option::createOption(query, "weapi")
         );
 }
 

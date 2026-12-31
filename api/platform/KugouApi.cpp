@@ -1072,29 +1072,29 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
     const QString token = cookieValue({"token", "t"});
     const QString userid = cookieValue({"userid", "user_id", "KugooID"});
     if (token.isEmpty() || userid.isEmpty()) {
-        finish(false, QStringLiteral("????????"));
+        finish(false, QStringLiteral("请先登录酷狗音乐"));
         return;
     }
     if (hash.isEmpty()) {
-        finish(false, QStringLiteral("???? hash"));
+        finish(false, QStringLiteral("空的歌曲 hash"));
         return;
     }
 
-    // ? lx-lxwalnut-music-mobile ????????????? 3116?? lite ???
-    // ?????cookie ? appid/a_id=1005???????????????? v4 ??? v6?
+    // 与 lx-lxwalnut-music-mobile 一致：酷狗概念版账号（默认 3116）用 lite 签名，
+    // 官方账号（cookie 里 appid/a_id=1005）用标准签名；添加歌曲在概念版走 v4 而不是 v6。
     requestUserLists([this, hash, like, name, token, userid, finish](const QJsonArray &lists) {
         QString listid;
         QString gid;
         for (const QJsonValue &v : lists) {
             const QJsonObject l = v.toObject();
-            if (!l.value("name").toString().contains(QStringLiteral("???")))
+            if (!l.value("name").toString().contains(QStringLiteral("我喜欢")))
                 continue;
             listid = l.value("listid").toVariant().toString();
             gid = l.value("global_collection_id").toString();
             break;
         }
         if (listid.isEmpty()) {
-            finish(false, QStringLiteral("??????????"));
+            finish(false, QStringLiteral("未找到酷狗我喜欢歌单"));
             return;
         }
 
@@ -1147,7 +1147,7 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
                                  if (msg.isEmpty() && json.contains("error_code"))
                                      msg = QStringLiteral("error_code=%1").arg(json.value("error_code").toInt());
                                  finish(ok, ok ? QString()
-                                               : (msg.isEmpty() ? QStringLiteral("????????") : msg));
+                                               : (msg.isEmpty() ? QStringLiteral("酷狗云端收藏失败") : msg));
                              },
                              headers);
         };
@@ -1170,7 +1170,7 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
             return;
         }
 
-        // ?????????????????? fileid??? /v4/delete_songs?? x-router?
+        // 取消收藏：先取我喜欢歌单原始曲目找到 fileid，再调 /v4/delete_songs（带 x-router）
         QVariantMap params{{"appid", "1005"}, {"clientver", "20489"},
                            {"clienttime", QString::number(QDateTime::currentSecsSinceEpoch())},
                            {"mid", m_mid.isEmpty() ? kugouMidFromGuid(randomGuid()) : m_mid},
@@ -1203,7 +1203,7 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
                                  }
                              }
                              if (fileid <= 0) {
-                                 finish(false, QStringLiteral("??????????????"));
+                                 finish(false, QStringLiteral("酷狗我喜欢歌单中未找到该歌曲"));
                                  return;
                              }
                              const QJsonObject body{{QStringLiteral("listid"), listid},
