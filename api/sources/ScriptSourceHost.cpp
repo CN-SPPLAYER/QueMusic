@@ -475,11 +475,18 @@ void ScriptSourceWorker::callNow(int source, const QString &action, const QVaria
         }
         const QString hash = args.value(ApiArg::Hash).toString();
         const QVariant platform = args.value(QStringLiteral("platform"));
-        const QString lxSource = lxSourceForPlatform(platform.isValid() ? platform.toInt() : -1);
+        const int platformId = platform.isValid() ? platform.toInt() : -1;
+        const QString lxSource = lxSourceForPlatform(platformId);
         if (lxSource.isEmpty() || !entry->lx->hasSource(lxSource)) {
+            QString reason = QStringLiteral("插件未声明该来源平台");
+            if (lxSource.isEmpty()) {
+                reason = platformId < 0
+                    ? QStringLiteral("缺少来源平台信息")
+                    : QStringLiteral("该来源平台不支持通过音源插件换源");
+            }
             emit result(action, QVariantMap{
                 {QStringLiteral("error"), -2},
-                {QStringLiteral("message"), QStringLiteral("落雪音源不支持该平台")},
+                {QStringLiteral("message"), reason},
                 {ApiArg::Hash, hash},
                 {ApiArg::Type, args.value(ApiArg::Type)}
             }, source);

@@ -109,11 +109,18 @@ void PlaybackCoordinator::handleMusicInfo(const QVariantMap &data, int source)
         }
     }
 
+    // 只有音乐平台（酷狗/网易云/QQ）能映射到落雪音源；B 站/Spotify/Apple 不送进插件链
+    const bool canSwap = source == ApiSource::Kugou || source == ApiSource::Netease
+                         || source == ApiSource::QQMusic;
     // 试听片段当作“没有地址”，先让音源插件试；都不行再退回试听
     const bool trial = type == 0 && ApiCommon::isTrial(data);
     if (type == 0 && ApiSource::isBuiltin(source) && !m_chainActive && (playUrl.isEmpty() || trial)) {
         if (m_chainLow) {
             finishChain();
+            return;
+        }
+        if (!canSwap) {
+            failPlay(data, playHash, source);
             return;
         }
         startChain(data, playHash, source);
@@ -277,9 +284,17 @@ void PlaybackCoordinator::failPlay(const QVariantMap &data, const QString &hash,
     pluginDetail.remove(QLatin1Char('\r'));
     if (pluginDetail.size() > 140)
         pluginDetail = pluginDetail.left(137) + QStringLiteral("...");
+    const bool canSwap = source == ApiSource::Kugou || source == ApiSource::Netease
+                         || source == ApiSource::QQMusic;
     QString message;
     if (networkFailed) {
         message = QStringLiteral("网络请求失败，请检查网络后重试");
+    } else if (!canSwap && ApiSource::isBuiltin(source)) {
+        message = source == ApiSource::Bilibili
+            ? QStringLiteral("B 站未返回可播放音频，请检查网络或登录 B 站账号后重试")
+            : QStringLiteral("当前歌曲来源不支持通过音源插件换源");
+        if (reason == QLatin1String("vip"))
+            message += QStringLiteral("（需要 VIP 或受版权限制）");
     } else if (!pluginsEnabled) {
         if (m_loadedPlugins > 0) {
             message = QStringLiteral("音源插件已加载但未启用，请在设置→音源插件中开启");

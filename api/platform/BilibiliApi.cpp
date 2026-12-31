@@ -877,72 +877,75 @@ void BilibiliApi::onMusicInfo(const QString &hash, int type)
         return;
     }
 
-    get(kApi + "/x/web-interface/view?bvid=" + hash,
-        [this, hash, type, fail](const QJsonObject &j) {
-            if (j.contains("error")) {
-                fail(j.value("error").toInt());
-                return;
-            }
-            const QJsonObject d = j.value("data").toObject();
-            const QString cid = d.value("cid").toVariant().toString();
-            if (cid.isEmpty()) {
-                fail();
-                return;
-            }
-            get(kApi + QString("/x/player/playurl?bvid=%1&cid=%2&fnval=16&fourk=1")
-                          .arg(hash, cid),
-                [this, hash, type, d, fail](const QJsonObject &pj) {
-                    if (pj.contains("error")) {
-                        fail(pj.value("error").toInt());
-                        return;
-                    }
-                    const QJsonObject pd = pj.value("data").toObject();
-                    const QJsonArray audios = pd.value("dash").toObject()
-                                                  .value("audio").toArray();
-                    QString url;
-                    bool fromDurl = false;
-                    if (!audios.isEmpty()) {
-                        const QJsonObject best = pickAudio(audios, m_quality);
-                        url = ApiCommon::httpsUrl(best.value("baseUrl").toString());
-                        if (url.isEmpty())
-                            url = ApiCommon::httpsUrl(best.value("base_url").toString());
-                    }
-                    if (url.isEmpty()) {
-                        const QJsonArray durl = pd.value("durl").toArray();
-                        if (!durl.isEmpty()) {
-                            url = ApiCommon::httpsUrl(durl.first().toObject()
-                                               .value("url").toString());
-                            fromDurl = !url.isEmpty();
+    // 先拿 buvid3/mixinKey 再请求：免费视频不带 buvid cookie 会被 B 站风控拒绝（412）
+    ensureKeys([this, hash, type, fail]() {
+        get(kApi + "/x/web-interface/view?bvid=" + hash,
+            [this, hash, type, fail](const QJsonObject &j) {
+                if (j.contains("error")) {
+                    fail(j.value("error").toInt());
+                    return;
+                }
+                const QJsonObject d = j.value("data").toObject();
+                const QString cid = d.value("cid").toVariant().toString();
+                if (cid.isEmpty()) {
+                    fail();
+                    return;
+                }
+                get(kApi + QString("/x/player/playurl?bvid=%1&cid=%2&fnval=16&fourk=1")
+                              .arg(hash, cid),
+                    [this, hash, type, d, fail](const QJsonObject &pj) {
+                        if (pj.contains("error")) {
+                            fail(pj.value("error").toInt());
+                            return;
                         }
-                    }
-                    if (url.isEmpty()) {
-                        fail();
-                        return;
-                    }
+                        const QJsonObject pd = pj.value("data").toObject();
+                        const QJsonArray audios = pd.value("dash").toObject()
+                                                      .value("audio").toArray();
+                        QString url;
+                        bool fromDurl = false;
+                        if (!audios.isEmpty()) {
+                            const QJsonObject best = pickAudio(audios, m_quality);
+                            url = ApiCommon::httpsUrl(best.value("baseUrl").toString());
+                            if (url.isEmpty())
+                                url = ApiCommon::httpsUrl(best.value("base_url").toString());
+                        }
+                        if (url.isEmpty()) {
+                            const QJsonArray durl = pd.value("durl").toArray();
+                            if (!durl.isEmpty()) {
+                                url = ApiCommon::httpsUrl(durl.first().toObject()
+                                                   .value("url").toString());
+                                fromDurl = !url.isEmpty();
+                            }
+                        }
+                        if (url.isEmpty()) {
+                            fail();
+                            return;
+                        }
 
-                    const QJsonObject owner = d.value("owner").toObject();
-                    const QString title = cleanTitle(d.value("title").toString());
-                    emit resultReady(
-                        "getMusicInfo",
-                        QVariantMap{
-                            {"backup_url", url},
-                            {"url", url},
-                            {"songName", title},
-                            {"author_name",
-                             owner.value("name").toString()},
-                            {"singer_img",
-                             ApiCommon::httpsUrl(owner.value("face").toString())},
-                            {"album_img",
-                             ApiCommon::httpsUrl(d.value("pic").toString())},
-                            {"timeLength",
-                             d.value("duration").toInt()},
-                            {"fileName",
-                             title + (fromDurl ? ".mp4" : ".m4a")},
-                            {"hash", hash},
-                            {"type", type}},
-                        Source);
-                });
-        });
+                        const QJsonObject owner = d.value("owner").toObject();
+                        const QString title = cleanTitle(d.value("title").toString());
+                        emit resultReady(
+                            "getMusicInfo",
+                            QVariantMap{
+                                {"backup_url", url},
+                                {"url", url},
+                                {"songName", title},
+                                {"author_name",
+                                 owner.value("name").toString()},
+                                {"singer_img",
+                                 ApiCommon::httpsUrl(owner.value("face").toString())},
+                                {"album_img",
+                                 ApiCommon::httpsUrl(d.value("pic").toString())},
+                                {"timeLength",
+                                 d.value("duration").toInt()},
+                                {"fileName",
+                                 title + (fromDurl ? ".mp4" : ".m4a")},
+                                {"hash", hash},
+                                {"type", type}},
+                            Source);
+                    });
+            });
+    });
 }
 
 void BilibiliApi::onLyricInfo(const QString &hash, int duration)
