@@ -334,7 +334,7 @@ private:
         if (action == QLatin1String("likeSong")) {
             QVariantMap out{{QStringLiteral("hash"), call.value(QStringLiteral("hash"))},
                             {QStringLiteral("like"), call.value(QStringLiteral("like"))}};
-            const int code = data.value(QStringLiteral("code")).toInt(-1);
+            const int code = data.value(QStringLiteral("code")).toInt();
             if (transportFailed) {
                 out.insert(QStringLiteral("error"), transportError);
             } else if (code != 200) {
