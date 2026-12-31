@@ -1380,8 +1380,8 @@ void Playback::onPlayUrlReady(const QString &hash, const QString &url, const QSt
 
 void Playback::onPlayFailed(const QString &hash, int source)
 {
-    if (hash != m_hash || source != m_source)
-        return;
+    Q_UNUSED(hash)
+    Q_UNUSED(source)
     m_onlinePending = false;
     releaseStreamSession();
     m_engine.setSource(QUrl());

@@ -223,7 +223,8 @@ void PlaybackCoordinator::startChain(const QVariantMap &data, const QString &has
                 finishChain();
         });
     }
-    m_chainTimer->start(5000);
+    // 插件取址（获取令牌 + 上游接口 + 重试）可能超过 5 秒；太短会把成功结果在 stopChain 后丢掉
+    m_chainTimer->start(15000);
 
     const QVariantMap args{{ApiArg::Hash, hash}, {ApiArg::Id, hash}, {ApiArg::Type, 0},
                            {QStringLiteral("platform"), source},
