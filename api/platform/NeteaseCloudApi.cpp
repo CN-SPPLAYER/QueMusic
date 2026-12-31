@@ -795,8 +795,13 @@ void NeteaseCloudApi::onMusicInfo(const QString &hash, int type)
 void NeteaseCloudApi::onLikeSong(const QString &hash, bool like, const QString &name)
 {
     Q_UNUSED(name)
+    QString csrf;
+    static const QRegularExpression csrfRe(QStringLiteral("(?:^|;\\s*)_csrf=([^;]+)"));
+    const QRegularExpressionMatch match = csrfRe.match(m_credentials.cookie);
+    if (match.hasMatch())
+        csrf = match.captured(1).trimmed();
     enqueue(ApiAction::LikeSong, "song_like",
-            {{"id", hash}, {"like", like ? "true" : "false"}},
+            {{"id", hash}, {"like", like ? "true" : "false"}, {"csrf_token", csrf}},
             {{"hash", hash}, {"like", like}});
 }
 

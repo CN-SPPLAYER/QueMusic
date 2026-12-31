@@ -7,6 +7,7 @@
 #include "ApiHttp.h"
 
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -160,6 +161,43 @@ QString randomGuidHex()
     return guid;
 }
 
+
+QString qqCookieValue(const QString &cookie, const QStringList &names)
+{
+    for (const QString &name : names) {
+        const QRegularExpression re(QStringLiteral("(?:^|;\\s*)%1=([^;]*)").arg(QRegularExpression::escape(name)));
+        const QRegularExpressionMatch m = re.match(cookie);
+        if (m.hasMatch() && !m.captured(1).trimmed().isEmpty())
+            return m.captured(1).trimmed();
+    }
+    return QString();
+}
+
+// QQ ????????? lx-lxwalnut ? zzcSign?
+QString qqZzcSign(const QString &text)
+{
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1).toHex()).toUpper();
+    static const int part1Idx[] = {23, 14, 6, 36, 16, 7, 19};
+    static const int part2Idx[] = {16, 1, 32, 12, 19, 27, 8, 5};
+    static const int scramble[] = {89, 39, 179, 150, 218, 82, 58, 252, 177, 52,
+                                   186, 123, 120, 64, 242, 133, 143, 161, 121, 179};
+    QString part1;
+    for (int idx : part1Idx)
+        part1.append(hash.at(idx));
+    QString part2;
+    for (int idx : part2Idx)
+        part2.append(hash.at(idx));
+    QByteArray bytes(20, '\0');
+    for (int i = 0; i < 20; ++i)
+        bytes[i] = char(scramble[i] ^ hash.mid(i * 2, 2).toInt(nullptr, 16));
+    QString b64 = QString::fromLatin1(bytes.toBase64());
+    b64.remove(QLatin1Char('/'));
+    b64.remove(QLatin1Char('\\'));
+    b64.remove(QLatin1Char('+'));
+    b64.remove(QLatin1Char('='));
+    return (QStringLiteral("zzc") + part1 + b64 + part2).toLower();
+}
+
 } // namespace
 
 QQMusicApi::QQMusicApi(QObject *parent)
@@ -192,43 +230,58 @@ void QQMusicApi::onLikeSong(const QString &hash, bool like, const QString &name)
         }
         emit resultReady(ApiAction::LikeSong, out, Source);
     };
-    static const QRegularExpression keystRe(QStringLiteral("(?:^|;\\s*)qm_keyst=([^;]+)"));
-    const QRegularExpressionMatch km = keystRe.match(m_cookie);
-    const QString keyst = km.hasMatch() ? km.captured(1).trimmed() : QString();
-    if (m_uin.isEmpty() || keyst.isEmpty()) {
-        finish(false, QStringLiteral("请先登录 QQ 音乐"));
+    const QString musickey = qqCookieValue(m_cookie, {"qqmusic_key", "qm_keyst"});
+    const QString musicid = qqCookieValue(m_cookie, {"qqmusic_uin", "uin"});
+    if (musickey.isEmpty() || musicid.isEmpty()) {
+        finish(false, QStringLiteral("???? QQ ??"));
         return;
     }
 
-    const auto doLike = [this, like, keyst, finish](qint64 songId) {
+    const auto doLike = [this, like, musicid, musickey, finish](qint64 songId) {
         if (songId <= 0) {
-            finish(false, QStringLiteral("QQ 音乐未找到该歌曲 ID"));
+            finish(false, QStringLiteral("QQ ???????? ID"));
             return;
         }
-        const QJsonObject info{{QStringLiteral("songType"), 0},
-                               {QStringLiteral("songId"), QJsonValue(songId)}};
+        const QString loginType = qqCookieValue(m_cookie, {"login_type"});
+        const QJsonObject comm{{QStringLiteral("ct"), 24},
+                               {QStringLiteral("cv"), 1800},
+                               {QStringLiteral("qq"), musicid},
+                               {QStringLiteral("authst"), musickey},
+                               {QStringLiteral("tmeLoginType"), loginType.isEmpty() ? 0 : loginType.toInt()}};
+        const QJsonObject info{{QStringLiteral("songId"), QJsonValue(songId)},
+                               {QStringLiteral("songType"), 13}};
         const QJsonObject param{{QStringLiteral("dirId"), 201},
-                                {QStringLiteral("v_songInfo"), QJsonArray{info}},
-                                {QStringLiteral("uin"), m_uin},
-                                {QStringLiteral("qm_keyst"), keyst}};
-        const QJsonObject comm{{QStringLiteral("ct"), 24}, {QStringLiteral("cv"), 0},
-                               {QStringLiteral("uin"), m_uin}};
+                                {QStringLiteral("tid"), 0},
+                                {QStringLiteral("bFmtUtf8"), true},
+                                {QStringLiteral("v_songInfo"), QJsonArray{info}}};
         const QJsonObject req{{QStringLiteral("module"), QStringLiteral("music.musicasset.PlaylistDetailWrite")},
                               {QStringLiteral("method"), like ? QStringLiteral("AddSonglist")
                                                                : QStringLiteral("DelSonglist")},
                               {QStringLiteral("param"), param}};
-        postJson(QUrl(kApi), QJsonObject{{QStringLiteral("comm"), comm}, {QStringLiteral("req"), req}},
-                 [finish](const QJsonObject &json) {
-                     const QJsonObject r = json.value(QStringLiteral("req")).toObject();
-                     const int code = r.value(QStringLiteral("code")).toInt(0);
-                     const QJsonObject data = r.value(QStringLiteral("data")).toObject();
-                     const bool ok = !json.contains(QStringLiteral("error")) && code == 0
-                                     && (data.isEmpty() || data.value(QStringLiteral("code")).toInt(0) == 0);
-                     QString msg = r.value(QStringLiteral("msg")).toString();
-                     if (msg.isEmpty())
-                         msg = QStringLiteral("QQ 音乐云端收藏失败");
-                     finish(ok, ok ? QString() : msg);
-                 });
+        const QJsonObject payload{{QStringLiteral("comm"), comm}, {QStringLiteral("req_0"), req}};
+        const QByteArray compact = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+        const QString sign = qqZzcSign(QString::fromUtf8(compact));
+        const QUrl url(QStringLiteral("https://u.y.qq.com/cgi-bin/musics.fcg?sign=") + sign);
+        ApiHttp::postJson(m_nam, this, url, compact,
+                          QByteArrayLiteral("QQMusic 14090508(android 12)"),
+                          "https://y.qq.com/", m_cookie.toUtf8(),
+                          [finish](const QJsonObject &json) {
+                              const QJsonObject r = json.value(QStringLiteral("req_0")).toObject();
+                              const QJsonObject data = r.value(QStringLiteral("data")).toObject();
+                              const int outer = json.value(QStringLiteral("code")).toInt(0);
+                              const int inner = r.value(QStringLiteral("code")).toInt(0);
+                              const int retCode = data.value(QStringLiteral("retCode")).toInt(0);
+                              const bool ok = !json.contains(QStringLiteral("error")) && outer == 0
+                                              && inner == 0 && retCode == 0;
+                              QString msg = data.value(QStringLiteral("retMsg")).toString();
+                              if (msg.isEmpty())
+                                  msg = r.value(QStringLiteral("msg")).toString();
+                              if (outer == 1000 || inner == 1000 || retCode == 1000 || retCode == 1001)
+                                  msg = QStringLiteral("QQ ????????????? QQ ??");
+                              else if (msg.isEmpty() && retCode != 0)
+                                  msg = QStringLiteral("retCode=%1").arg(retCode);
+                              finish(ok, ok ? QString() : (msg.isEmpty() ? QStringLiteral("QQ ????????") : msg));
+                          });
     };
 
     const auto it = m_details.constFind(hash);

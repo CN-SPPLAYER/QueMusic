@@ -1131,7 +1131,8 @@ void KugouApi::onLikeSong(const QString &hash, bool like, const QString &name)
                 {"Cookie", m_cookie.toUtf8()},
                 {"Content-Type", "application/json;charset=UTF-8"}};
             if (withRouter)
-                headers.append({"x-router", "cloudlist.service.kugou.com"});
+                headers.push_back(qMakePair(QByteArrayLiteral("x-router"),
+                                            QByteArrayLiteral("cloudlist.service.kugou.com")));
             ApiHttp::request(m_nam, this, url,
                              QByteArrayLiteral("Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"),
                              "https://www.kugou.com/", m_cookie.toUtf8(),
